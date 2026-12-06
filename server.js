@@ -420,8 +420,9 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
 // ─── App-Routen ───────────────────────────────────────────────────────────────
 
 app.get('/api/app/bootstrap', requireAuth, asyncRoute(async (_req, res) => {
-  const [pitchList, guests, requests, settings] = await Promise.all([
+  const [pitchList, guests, requests, settings, prices] = await Promise.all([
     loadPitches(), loadGuests(), loadBookingRequests(), loadSettings(),
+    repo.listPrices().catch((error) => { console.error('Preise nicht ladbar', error); return []; }),
   ]);
   const today = todayString();
   res.json({
@@ -432,6 +433,7 @@ app.get('/api/app/bootstrap', requireAuth, asyncRoute(async (_req, res) => {
     weekFrom: today,
     today,
     settings,
+    prices,
     mailConfigured: mailer.isMailConfigured(),
   });
 }));

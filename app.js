@@ -135,6 +135,7 @@ const applyBootstrapData = (data, { resetDay = false } = {}) => {
   state.today           = data.today    || todayStr(); // Server-Datum (Vienna-TZ)
   if (resetDay) state.selectedWeekDay = state.today;
   state.settings        = data.settings || {};
+  state.prices          = Array.isArray(data.prices) ? data.prices : [];
   state.mailConfigured = Boolean(data.mailConfigured);
 };
 
@@ -393,7 +394,7 @@ const printMeldezettel = (guestId) => {
   <tr><td>Stellplatz</td><td>${escHtml(guest.stellplatz)} Nr. ${escHtml(String(guest.stellplatznummer))}</td></tr>
   <tr><td>Anreise</td><td>${fmtDate(guest.arrival)}</td></tr>
   <tr><td>Abreise</td><td>${fmtDate(guest.departure)}</td></tr>
-  <tr><td>Aufenthalt</td><td>${nights} Nacht${nights !== 1 ? 'e' : ''}</td></tr>
+  <tr><td>Aufenthalt</td><td>${nights} ${nights !== 1 ? 'Nächte' : 'Nacht'}</td></tr>
   <tr><td>Erwachsene</td><td>${guest.adults || 1}</td></tr>
   <tr><td>Kinder</td><td>${guest.children || 0}${guest.childrenAge ? ` (Alter: ${escHtml(guest.childrenAge)})` : ''}</td></tr>
   <tr><td>Fahrzeug / Typ</td><td>${escHtml(guest.pitchTypes || '–')}</td></tr>
@@ -1116,18 +1117,45 @@ const closeModal = () => {
   document.getElementById('modal-overlay').classList.add('hidden');
 };
 
+// Gleiche Logik wie der Preisrechner der Website; Preise kommen aus Firestore
+// (gepflegt in der Website-Administration). Fallback = Stand der Website-Vorlage.
+const FALLBACK_PRICES = { adult: 7.5, touristTaxAdult: 3.5, child: 4.5, seeNight: 2, seeWeek: 10 };
+const priceOf = (key) => {
+  const price = (state.prices || []).find((p) => p.key === key);
+  return price ? Number(price.amount || 0) : (FALLBACK_PRICES[key] || 0);
+};
+const matchPitchTypePrices = (text) => {
+  const wanted = String(text || '').toLowerCase().split(/[,;/+]|\bund\b/).map((s) => s.trim()).filter(Boolean);
+  if (!wanted.length) return [];
+  const options = (state.prices || []).filter((p) => p.bookingOption);
+  const found = new Map();
+  wanted.forEach((w) => {
+    const hit = options.find((p) => [p.label, p.selectionValue, p.key].some((v) => String(v || '').toLowerCase() === w))
+      || options.find((p) => [p.label, p.selectionValue].some((v) => String(v || '').toLowerCase().startsWith(w)));
+    if (hit) found.set(hit.key, hit);
+  });
+  if (found.has('wohnwagen')) found.delete('pkw');
+  return [...found.values()];
+};
+
 const calcEstimatedPrice = () => {
   const arrival = document.getElementById('mg-arrival')?.value;
   const departure = document.getElementById('mg-departure')?.value;
-  const adults = parseInt(document.getElementById('mg-adults')?.value) || 1;
+  const adults = parseInt(document.getElementById('mg-adults')?.value) || 0;
   const children = parseInt(document.getElementById('mg-children')?.value) || 0;
+  const zone = document.getElementById('mg-zone')?.value || '';
+  const pitchTypes = document.getElementById('mg-pitch-types')?.value || '';
   const el = document.getElementById('mg-price-calc');
   if (!el) return;
   if (!arrival || !departure) { el.style.display = 'none'; return; }
   const nights = Math.round((new Date(`${departure}T00:00:00`) - new Date(`${arrival}T00:00:00`)) / 86400000);
   if (nights <= 0) { el.style.display = 'none'; return; }
-  const total = nights * (8 + adults * 7.5 + children * 4);
-  el.textContent = `ca. € ${total.toFixed(2).replace('.', ',')}  ·  ${nights} Nacht${nights !== 1 ? 'e' : ''}  ·  ${adults} Erw.${children > 0 ? ` + ${children} Kind${children !== 1 ? 'er' : ''}` : ''}`;
+  const vehicles = matchPitchTypePrices(pitchTypes);
+  let total = nights * (adults * (priceOf('adult') + priceOf('touristTaxAdult')) + children * priceOf('child'));
+  total += vehicles.reduce((sum, p) => sum + Number(p.amount || 0) * nights, 0);
+  if (/see/i.test(zone)) total += nights >= 7 ? priceOf('seeWeek') : nights * priceOf('seeNight');
+  const extras = vehicles.length ? `  ·  ${vehicles.map((p) => p.label).join(', ')}` : '';
+  el.textContent = `ca. € ${total.toFixed(2).replace('.', ',')}  ·  ${nights} ${nights !== 1 ? 'Nächte' : 'Nacht'}  ·  ${adults} Erw.${children > 0 ? ` + ${children} Kind${children !== 1 ? 'er' : ''}` : ''}${extras}`;
   el.style.display = 'block';
 };
 
@@ -1139,7 +1167,7 @@ const bindModalEvents = () => {
   });
 
   // Preisrechner
-  ['mg-arrival', 'mg-departure', 'mg-adults', 'mg-children'].forEach(id => {
+  ['mg-arrival', 'mg-departure', 'mg-adults', 'mg-children', 'mg-zone', 'mg-pitch-types'].forEach(id => {
     document.getElementById(id)?.addEventListener('change', calcEstimatedPrice);
     document.getElementById(id)?.addEventListener('input', calcEstimatedPrice);
   });

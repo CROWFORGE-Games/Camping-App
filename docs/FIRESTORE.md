@@ -26,9 +26,10 @@ Die Datenbank `(default)` im Projekt wird **mit anderen Projekten geteilt**. Des
 | `guests/{id}` | Eingecheckte Gäste. `stellplatzZone` (`wiese1`, `see`, …), `stellplatznummer`, `arrival`, `departure`, `paid`, `notes`. Check-out löscht das Dokument. | App |
 | `pitches/{zone-nummer}` | Stellplätze: `zone`, `zoneLabel`, `number`, `status` (Grundstatus), `active`. | Website-Admin |
 | `blocks/{id}` | Manuelle Sperren mit Zeitraum (`zone`, `number`, `status`, `from`, `to`). | manuell |
-| `prices/{key}` | Preise inkl. `sort`. | Website-Admin |
+| `prices/{key}` | Preise inkl. `sort`, optional `labelEn`. Pflicht-Schlüssel für den Preisrechner: `adult`, `touristTaxAdult`, `child`, `seeNight`, `seeWeek`, `oneNightHighSeason`. App liest sie für den Preisrechner. | Website-Admin |
+| `content/site` | Website-Inhalte, nur Abweichungen von den HTML-Vorlagen: `texts.{key}.{de,en}`, `images.{key}`, `pitchPositions.{zone}.{nr}`. | Website-Admin |
 | `settings/main` | `siteName`, `bookingRecipientEmail`, `bookingPhone`, `senderName`, `cc`. **Kein Passwort.** | beide |
-| `pages/{lang}_{slug}` | Überschriebene Seiteninhalte (HTML). | Website-Admin |
+| `pages/{lang}_{slug}` | Veraltet (ganze Seiten-HTML), wird nicht mehr gelesen. | – |
 | `pushSubscriptions/{hash}` | Web-Push-Abos der Admins. | Website |
 | `private/vapid` | VAPID-Schlüssel für Web Push (nur Server). | Website |
 
