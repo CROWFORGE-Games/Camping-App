@@ -80,31 +80,27 @@
   <!-- Tab-Inhalt -->
   <main class="tab-content" id="tab-content">
 
-    <!-- ── Tab: Camping ── -->
-    <div id="tab-camping" class="tab-panel" role="tabpanel"></div>
-
-    <!-- ── Tab: Stellplätze ── -->
-    <div id="tab-pitches" class="tab-panel hidden" role="tabpanel"></div>
-
-    <!-- ── Tab: Anfragen ── -->
+    <div id="tab-today" class="tab-panel" role="tabpanel"></div>
+    <div id="tab-plan" class="tab-panel hidden" role="tabpanel"></div>
     <div id="tab-requests" class="tab-panel hidden" role="tabpanel"></div>
+    <div id="tab-guests" class="tab-panel hidden" role="tabpanel"></div>
 
   </main>
 
   <!-- Bottom-Nav -->
   <nav class="bottom-nav" role="tablist" aria-label="Hauptnavigation">
     <div class="nav-indicator" id="nav-indicator" aria-hidden="true"></div>
-    <button class="nav-btn is-active" data-tab="camping" role="tab" aria-selected="true">
+    <button class="nav-btn is-active" data-tab="today" role="tab" aria-selected="true">
       <span class="nav-icon-wrap">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
       </span>
-      <span>Camping</span>
+      <span>Heute</span>
     </button>
-    <button class="nav-btn" data-tab="pitches" role="tab" aria-selected="false">
+    <button class="nav-btn" data-tab="plan" role="tab" aria-selected="false">
       <span class="nav-icon-wrap">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
       </span>
-      <span>Stellplätze</span>
+      <span>Belegung</span>
     </button>
     <button class="nav-btn" data-tab="requests" role="tab" aria-selected="false">
       <span class="nav-icon-wrap">
@@ -112,6 +108,12 @@
         <span class="nav-badge hidden" id="requests-badge"></span>
       </span>
       <span>Anfragen</span>
+    </button>
+    <button class="nav-btn" data-tab="guests" role="tab" aria-selected="false">
+      <span class="nav-icon-wrap">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+      </span>
+      <span>Gäste</span>
     </button>
   </nav>
 
@@ -132,30 +134,24 @@
 
     <form id="modal-guest-form" autocomplete="off">
       <input type="hidden" id="modal-booking-id" name="bookingId" value="" />
+      <input type="hidden" id="modal-guest-id" value="" />
 
+      <p class="form-section">Aufenthalt</p>
       <div class="form-group">
         <label for="mg-name">Name *</label>
         <input class="input" type="text" id="mg-name" name="name" required placeholder="Familie Mustermann" />
       </div>
-
-      <div class="form-row" style="margin-top:0.75rem">
+      <div class="form-row">
         <div class="form-group">
           <label for="mg-zone">Zone *</label>
-          <select class="select" id="mg-zone" name="stellplatz" required>
-            <option value="">Wählen…</option>
-            <option value="wiese1">Wiese 1</option>
-            <option value="wiese2">Wiese 2</option>
-            <option value="wiese3">Wiese 3</option>
-            <option value="see">Seeplatz</option>
-          </select>
+          <select class="select" id="mg-zone" name="stellplatz" required></select>
         </div>
         <div class="form-group">
           <label for="mg-number">Platz-Nr. *</label>
-          <input class="input" type="number" id="mg-number" name="stellplatznummer" min="1" required placeholder="12" />
+          <select class="select" id="mg-number" name="stellplatznummer" required></select>
         </div>
       </div>
-
-      <div class="form-row" style="margin-top:0.75rem">
+      <div class="form-row">
         <div class="form-group">
           <label for="mg-arrival">Anreise *</label>
           <input class="input" type="date" id="mg-arrival" name="arrival" required />
@@ -165,9 +161,27 @@
           <input class="input" type="date" id="mg-departure" name="departure" required />
         </div>
       </div>
-      <p id="mg-price-calc" class="price-calc-hint" style="display:none"></p>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="mg-adults">Erwachsene</label>
+          <input class="input" type="number" id="mg-adults" name="adults" min="0" value="1" />
+        </div>
+        <div class="form-group">
+          <label for="mg-children">Kinder</label>
+          <input class="input" type="number" id="mg-children" name="children" min="0" value="0" />
+        </div>
+        <div class="form-group">
+          <label for="mg-children-age">Alter Kinder</label>
+          <input class="input" type="text" id="mg-children-age" name="childrenAge" placeholder="z.B. 4, 9" />
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Fahrzeug / Platzwahl</label>
+        <div class="chip-group" id="mg-pitch-types"></div>
+      </div>
 
-      <div class="form-row" style="margin-top:0.75rem">
+      <p class="form-section">Kontakt</p>
+      <div class="form-row">
         <div class="form-group">
           <label for="mg-email">E-Mail</label>
           <input class="input" type="email" id="mg-email" name="email" placeholder="gast@mail.at" />
@@ -178,42 +192,125 @@
         </div>
       </div>
 
-      <div class="form-row" style="margin-top:0.75rem">
-        <div class="form-group">
-          <label for="mg-adults">Erwachsene</label>
-          <input class="input" type="number" id="mg-adults" name="adults" min="0" value="1" />
+      <details class="form-details" id="mg-melde">
+        <summary>Gästeblatt (Meldedaten) <span class="form-details-hint" id="mg-melde-hint"></span></summary>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="mg-birth">Geburtsdatum</label>
+            <input class="input" type="date" id="mg-birth" name="birthDate" />
+          </div>
+          <div class="form-group">
+            <label for="mg-gender">Geschlecht</label>
+            <select class="select" id="mg-gender" name="gender">
+              <option value="">–</option><option value="m">männlich</option><option value="w">weiblich</option><option value="d">divers</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="mg-nationality">Staatsangehörigkeit</label>
+            <input class="input" type="text" id="mg-nationality" name="nationality" placeholder="Österreich" list="country-list" />
+          </div>
+          <div class="form-group">
+            <label for="mg-country">Herkunftsland</label>
+            <input class="input" type="text" id="mg-country" name="country" placeholder="Österreich" list="country-list" />
+          </div>
         </div>
         <div class="form-group">
-          <label for="mg-children">Kinder</label>
-          <input class="input" type="number" id="mg-children" name="children" min="0" value="0" />
+          <label for="mg-street">Straße, Nr.</label>
+          <input class="input" type="text" id="mg-street" name="street" />
+        </div>
+        <div class="form-row">
+          <div class="form-group" style="max-width:7rem">
+            <label for="mg-zip">PLZ</label>
+            <input class="input" type="text" id="mg-zip" name="zip" />
+          </div>
+          <div class="form-group">
+            <label for="mg-city">Ort</label>
+            <input class="input" type="text" id="mg-city" name="city" />
+          </div>
+        </div>
+        <p class="form-hint">Reisedokument – nur bei Gästen, die nicht aus Österreich sind:</p>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="mg-doc-type">Art</label>
+            <select class="select" id="mg-doc-type" name="docType">
+              <option value="">–</option><option>Reisepass</option><option>Personalausweis</option><option>Führerschein</option><option>Sonstiges</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="mg-doc-number">Nummer</label>
+            <input class="input" type="text" id="mg-doc-number" name="docNumber" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="mg-doc-date">Ausgestellt am</label>
+            <input class="input" type="date" id="mg-doc-date" name="docIssueDate" />
+          </div>
+          <div class="form-group">
+            <label for="mg-doc-authority">Behörde</label>
+            <input class="input" type="text" id="mg-doc-authority" name="docAuthority" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="mg-companions">Mitreisende (je Zeile: Name; Geburtsdatum)</label>
+          <textarea class="textarea" id="mg-companions" rows="3" placeholder="Anna Mustermann; 12.03.1985&#10;Tim Mustermann; 01.07.2016"></textarea>
+        </div>
+      </details>
+
+      <p class="form-section">Bezahlung</p>
+      <div id="mg-price-calc" class="price-box"></div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="mg-price">Preis € (leer = berechnet)</label>
+          <input class="input" type="number" step="0.01" min="0" id="mg-price" name="price" inputmode="decimal" />
+        </div>
+        <div class="form-group">
+          <label for="mg-payment-method">Zahlart</label>
+          <select class="select" id="mg-payment-method" name="paymentMethod">
+            <option value="">–</option><option>Bar</option><option>Karte</option><option>Überweisung</option>
+          </select>
         </div>
       </div>
-
-      <div class="form-group" style="margin-top:0.75rem">
-        <label for="mg-pitch-types">Fahrzeug / Platzwahl</label>
-        <input class="input" type="text" id="mg-pitch-types" name="pitchTypes" placeholder="z.B. Wohnmobil, Hund" />
-      </div>
-
-      <div class="form-group" style="margin-top:0.75rem">
-        <label for="mg-notes">Bemerkungen</label>
-        <textarea class="textarea" id="mg-notes" name="notes" rows="2" placeholder="Interne Notizen…"></textarea>
-      </div>
-
-      <div class="toggle-row" style="margin-top:0.9rem">
-        <span>Bereits bezahlt</span>
+      <div class="toggle-row">
+        <span>Bezahlt</span>
         <button type="button" class="toggle" id="mg-paid-toggle" aria-pressed="false"></button>
         <input type="hidden" id="mg-paid-input" name="paid" value="false" />
       </div>
 
+      <div class="form-group" style="margin-top:0.75rem">
+        <label for="mg-notes">Bemerkungen (intern)</label>
+        <textarea class="textarea" id="mg-notes" name="notes" rows="2" placeholder="Interne Notizen…"></textarea>
+      </div>
+
       <p id="modal-status" class="form-status" style="display:none; margin-top:0.5rem"></p>
 
-      <div class="btn-row" style="margin-top:1rem">
+      <div class="btn-row modal-actions">
         <button type="button" class="btn btn-outline" id="modal-cancel">Abbrechen</button>
         <button type="submit" class="btn btn-primary" style="flex:1" id="modal-submit">Einchecken</button>
       </div>
     </form>
   </div>
 </div>
+
+<!-- ═════════════════════════════════════════ MODAL: DETAILS ══ -->
+<div id="detail-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+  <div class="modal">
+    <div class="modal-handle"></div>
+    <div class="modal-header">
+      <h2 class="modal-title" id="detail-title"></h2>
+      <button class="btn-icon" id="detail-close" aria-label="Schließen">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div id="detail-body"></div>
+  </div>
+</div>
+
+<datalist id="country-list">
+  <option>Österreich</option><option>Deutschland</option><option>Schweiz</option><option>Italien</option><option>Niederlande</option><option>Belgien</option><option>Tschechien</option><option>Polen</option><option>Ungarn</option><option>Slowenien</option><option>Frankreich</option><option>Dänemark</option><option>Vereinigtes Königreich</option>
+</datalist>
 
 <!-- ══════════════════════════════════════ MODAL: EINSTELLUNGEN ══ -->
 <div id="settings-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
@@ -239,6 +336,14 @@
         <label for="set-cc">CC-E-Mail</label>
         <input class="input" type="email" id="set-cc" placeholder="kopie@beispiel.at" autocomplete="off" />
         <p style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem">Wird als CC bei allen versendeten E-Mails verwendet. Standard: Buchungs-Empfänger (bookingRecipientEmail).</p>
+      </div>
+      <div class="form-group" style="margin-top:0.75rem">
+        <label for="set-receipt-header">Briefkopf für Belege</label>
+        <textarea class="textarea" id="set-receipt-header" rows="3" placeholder="Hiasen Hof am Thiersee&#10;Adresse&#10;UID / Steuernummer"></textarea>
+      </div>
+      <div class="form-group" style="margin-top:0.75rem">
+        <label for="set-receipt-footer">Fußzeile für Belege</label>
+        <input class="input" type="text" id="set-receipt-footer" placeholder="z.B. Steuerhinweis, Bankverbindung" />
       </div>
       <button type="submit" class="btn btn-primary btn-full" style="margin-top:1rem">Speichern</button>
       <p id="settings-status" class="form-status" style="display:none;margin-top:0.5rem"></p>
@@ -270,7 +375,7 @@
     </div>
 
     <!-- Version -->
-    <p style="margin-top:1rem;text-align:center;font-size:0.72rem;color:var(--text-muted)">V0.0.2</p>
+    <p style="margin-top:1rem;text-align:center;font-size:0.72rem;color:var(--text-muted)">V0.1.0</p>
   </div>
 </div>
 
@@ -282,6 +387,7 @@
   <div class="spinner"></div>
 </div>
 
+<script src="./pricing.js"></script>
 <script src="./app.js"></script>
 <script>
   if ('serviceWorker' in navigator) {

@@ -3,18 +3,21 @@
 // ─── State ────────────────────────────────────────────────────────────────────
 
 const state = {
-  activeTab: 'camping',
-  guests: [],
-  requests: [],
+  activeTab: 'today',
+  guests: [],          // aktive (nicht ausgecheckte) Gäste
+  history: null,       // ausgecheckte Gäste (lazy)
+  requests: [],        // Buchungs- und Kontaktanfragen
   pitches: [],
-  weekData: [],
-  weekFrom: null,
-  requestFilter: 'new',
-  selectedWeekDay: null,
+  prices: [],
   settings: {},
   mailConfigured: false,
+  today: null,         // Server-seitiges "heute" (Europe/Vienna)
+  requestFilter: 'new',
   guestSearch: '',
-  today: null,  // Server-seitiges "heute" (Europe/Vienna) – verhindert TZ-Mismatch
+  guestView: 'present',
+  plan: { from: null, days: 14, zone: 'all', data: null },
+  taxMonth: null,
+  taxReport: null,
 };
 
 // ─── API ──────────────────────────────────────────────────────────────────────
@@ -36,7 +39,6 @@ const api = async (url, options = {}) => {
   const isJson = res.headers.get('content-type')?.includes('application/json');
   const data = isJson ? await res.json() : null;
   if (!res.ok) {
-    // Session abgelaufen/widerrufen → zurück zum Login statt endloser Fehler-Toasts
     if (res.status === 401 && !url.startsWith('/api/auth/')) {
       clearToken();
       showLogin();
@@ -58,34 +60,48 @@ const withConflictOverride = async (send) => {
   }
 };
 
-// ─── Datum-Hilfsfunktionen ────────────────────────────────────────────────────
+// ─── Datum / Format ───────────────────────────────────────────────────────────
 
-const todayStr = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
-
+const pad = (n) => String(n).padStart(2, '0');
+const isoOf = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const todayStr = () => isoOf(new Date());
+const today = () => state.today || todayStr();
 const addDays = (dateStr, n) => {
   const d = new Date(`${dateStr}T00:00:00`);
   d.setDate(d.getDate() + n);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return isoOf(d);
 };
-
+const daysBetween = (a, b) => Math.round((new Date(`${b}T00:00:00`) - new Date(`${a}T00:00:00`)) / 86400000);
 const fmtDate = (dateStr) => {
   if (!dateStr) return '–';
   const p = String(dateStr).split('-');
   return p.length === 3 ? `${p[2]}.${p[1]}.${p[0]}` : dateStr;
 };
-
-const mondayOfWeek = (dateStr) => {
-  const d = new Date(`${dateStr}T00:00:00`);
-  const day = d.getDay();
-  const diff = day === 0 ? -6 : 1 - day;
-  d.setDate(d.getDate() + diff);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const fmtShort = (dateStr) => {
+  const p = String(dateStr || '').split('-');
+  return p.length === 3 ? `${p[2]}.${p[1]}.` : '';
 };
+const parseDeDate = (value) => {
+  const v = String(value || '').trim();
+  let m = v.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+  if (m) return `${m[3]}-${pad(m[2])}-${pad(m[1])}`;
+  m = v.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? v : '';
+};
+const eur = (n) => `€ ${Number(n || 0).toFixed(2).replace('.', ',')}`;
+const nightsLabel = (n) => `${n} ${n === 1 ? 'Nacht' : 'Nächte'}`;
+const paxLabel = (o) => [o.adults ? `${o.adults} Erw.` : '', o.children ? `${o.children} Ki.` : ''].filter(Boolean).join(' + ');
+const pitchLabel = (g) => (g.stellplatz ? `${g.stellplatz} ${g.stellplatznummer}` : '');
 
-// ─── Nav-Indicator ────────────────────────────────────────────────────────────
+const escHtml = (str) => String(str ?? '')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+// Effektiver Preis eines Gastes: manuell gesetzt oder berechnet
+const guestPrice = (g) => (g.price !== null && g.price !== undefined ? Number(g.price) : Number(g.calculatedPrice || 0));
+const isPresent = (g) => g.arrival <= today() && (g.departure > today() || g.departure === today());
+
+// ─── UI-Grundlagen ────────────────────────────────────────────────────────────
 
 const updateNavIndicator = () => {
   const activeBtn = document.querySelector('.nav-btn.is-active');
@@ -95,15 +111,15 @@ const updateNavIndicator = () => {
   indicator.style.width = `${activeBtn.offsetWidth}px`;
 };
 
+const openRequests = () => state.requests.filter((r) => r.status === 'new');
+
 const updateRequestsBadge = () => {
-  const count = state.requests.filter(r => r.status === 'new').length;
+  const count = openRequests().length;
   const badge = document.getElementById('requests-badge');
   if (!badge) return;
   badge.textContent = count > 9 ? '9+' : count;
   badge.classList.toggle('hidden', count === 0);
 };
-
-// ─── Toast ────────────────────────────────────────────────────────────────────
 
 const showToast = (msg, type = 'info') => {
   const container = document.getElementById('toast-container');
@@ -114,19 +130,24 @@ const showToast = (msg, type = 'info') => {
   setTimeout(() => toast.remove(), 3000);
 };
 
-// ─── Loading ──────────────────────────────────────────────────────────────────
-
 const setLoading = (on) => {
   document.getElementById('loading-overlay').classList.toggle('hidden', !on);
 };
 
+// Ein Klick-Handler für alles mit data-action (Event-Delegation)
+const actions = {};
+const on = (name, fn) => { actions[name] = fn; };
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el || !actions[el.dataset.action]) return;
+  e.preventDefault();
+  actions[el.dataset.action](el, e);
+});
+
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 
 const login = async (email, password) => {
-  const data = await api('/api/auth/login', {
-    method: 'POST',
-    body: JSON.stringify({ email, password }),
-  });
+  const data = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
   setToken(data.token);
 };
 
@@ -137,823 +158,919 @@ const logout = async () => {
 };
 
 const checkSession = async () => {
-  const token = getToken();
-  if (!token) return false;
+  if (!getToken()) return false;
   const data = await api('/api/auth/session');
   return Boolean(data?.user);
 };
 
 // ─── Daten laden ──────────────────────────────────────────────────────────────
 
-const applyBootstrapData = (data, { resetDay = false } = {}) => {
-  state.guests          = data.guests   || [];
-  state.requests        = data.requests || [];
-  state.pitches         = data.pitches  || [];
-  state.weekData        = data.weekData || [];
-  state.weekFrom        = data.weekFrom || todayStr();
-  state.today           = data.today    || todayStr(); // Server-Datum (Vienna-TZ)
-  if (resetDay) state.selectedWeekDay = state.today;
-  state.settings        = data.settings || {};
-  state.prices          = data.prices   || [];
+const applyBootstrapData = (data) => {
+  state.guests = data.guests || [];
+  state.requests = data.requests || [];
+  state.pitches = data.pitches || [];
+  state.today = data.today || todayStr();
+  state.settings = data.settings || {};
+  state.prices = data.prices || [];
   state.mailConfigured = Boolean(data.mailConfigured);
+  if (!state.plan.from) state.plan.from = addDays(state.today, -1);
+  if (!state.taxMonth) state.taxMonth = addDays(state.today.slice(0, 7) + '-01', -1).slice(0, 7);
 };
 
-const loadBootstrap = async () => {
-  const data = await api('/api/app/bootstrap');
-  applyBootstrapData(data, { resetDay: true });
-};
+const loadBootstrap = async () => applyBootstrapData(await api('/api/app/bootstrap'));
 
-const loadWeek = async (fromDate) => {
-  const data = await api(`/api/app/week?from=${fromDate}`);
-  state.weekData = data.weekData || [];
-  state.weekFrom = data.weekFrom;
+const loadPlan = async () => {
+  const { from, days } = state.plan;
+  state.plan.data = await api(`/api/app/occupancy?from=${from}&days=${days}`);
 };
 
 const refreshAll = async () => {
-  const data = await api('/api/app/bootstrap');
-  applyBootstrapData(data, { resetDay: false }); // Tab + Tagauswahl beibehalten
+  await loadBootstrap();
+  state.history = null;
+  state.taxReport = null;
+  if (state.activeTab === 'plan') await loadPlan();
   renderActiveTab();
   updateRequestsBadge();
 };
 
-// ─── Tab-Navigation ───────────────────────────────────────────────────────────
+// Nach Änderungen: alles neu laden, Fehler nur melden
+const afterChange = (msg) => {
+  if (msg) showToast(msg, 'success');
+  refreshAll().catch((err) => showToast(err.message, 'error'));
+};
 
-const switchTab = (tab) => {
+// ─── Tabs ─────────────────────────────────────────────────────────────────────
+
+const switchTab = async (tab) => {
   state.activeTab = tab;
-  document.querySelectorAll('.nav-btn').forEach(btn => {
+  document.querySelectorAll('.nav-btn').forEach((btn) => {
     const isActive = btn.dataset.tab === tab;
     btn.classList.toggle('is-active', isActive);
     btn.setAttribute('aria-selected', String(isActive));
   });
-  document.querySelectorAll('.tab-panel').forEach(panel => {
+  document.querySelectorAll('.tab-panel').forEach((panel) => {
     const isActive = panel.id === `tab-${tab}`;
     panel.classList.toggle('hidden', !isActive);
     if (isActive) {
       panel.classList.remove('tab-fade-in');
-      void panel.offsetWidth; // force reflow
+      void panel.offsetWidth;
       panel.classList.add('tab-fade-in');
     }
   });
   updateNavIndicator();
+  window.scrollTo({ top: 0 });
   renderActiveTab();
+  if (tab === 'plan' && !state.plan.data) {
+    try { await loadPlan(); renderPlanTab(); } catch (err) { showToast(err.message, 'error'); }
+  }
 };
 
 const renderActiveTab = () => {
-  if (state.activeTab === 'camping') renderCampingTab();
-  if (state.activeTab === 'pitches') renderPitchesTab();
+  if (state.activeTab === 'today') renderTodayTab();
+  if (state.activeTab === 'plan') renderPlanTab();
   if (state.activeTab === 'requests') renderRequestsTab();
+  if (state.activeTab === 'guests') renderGuestsTab();
 };
+on('goto-tab', (el) => switchTab(el.dataset.tab));
 
-// ─── Hilfsfunktionen Rendering ────────────────────────────────────────────────
+const emptyState = (text) => `<div class="empty-state"><p>${escHtml(text)}</p></div>`;
 
-const escHtml = (str) => String(str || '')
-  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+// ─── TAB: HEUTE ───────────────────────────────────────────────────────────────
 
-const badgeHtml = (label, cls) => `<span class="badge badge-${cls}">${escHtml(label)}</span>`;
-
-const detailRow = (icon, text, label = '') => text
-  ? `<div class="detail-row">
-       <span class="detail-row-icon">${icon}</span>
-       <div class="detail-row-text">
-         ${label ? `<span class="detail-row-label">${escHtml(label)}: </span>` : ''}${escHtml(String(text))}
-       </div>
-     </div>`
-  : '';
-
-const emailRow = (email) => email
-  ? `<div class="detail-row">
-       <span class="detail-row-icon">📧</span>
-       <div class="detail-row-text"><a href="mailto:${escHtml(email)}" class="detail-link">${escHtml(email)}</a></div>
-     </div>`
-  : '';
-
-const phoneRow = (phone) => phone
-  ? `<div class="detail-row">
-       <span class="detail-row-icon">📞</span>
-       <div class="detail-row-text"><a href="tel:${escHtml(phone.replace(/\s/g, ''))}" class="detail-link">${escHtml(phone)}</a></div>
-     </div>`
-  : '';
-
-// ─── TAB: CAMPING ─────────────────────────────────────────────────────────────
-
-const renderCampingTab = () => {
-  const panel = document.getElementById('tab-camping');
-  const today = state.today || todayStr();
-  const soon = addDays(today, 7);
-
-  const incoming = state.requests.filter(r =>
-    r.status === 'confirmed' && r.arrival >= today && r.arrival <= soon
-  ).sort((a, b) => a.arrival.localeCompare(b.arrival));
-
-  const search = state.guestSearch || '';
-  const allGuests = state.guests;
-  const guests = allGuests.filter(g =>
-    !search ||
-    g.name.toLowerCase().includes(search.toLowerCase()) ||
-    `${g.stellplatz} ${g.stellplatznummer}`.toLowerCase().includes(search.toLowerCase())
-  ).sort((a, b) => a.name.localeCompare(b.name, 'de'));
-
-  const arrivalsToday = state.requests.filter(r => r.status === 'confirmed' && r.arrival === today).length;
-  const departuresToday = allGuests.filter(g => g.departure === today).length;
-  const totalPitches = state.pitches.length;
-  const occupiedPitches = state.pitches.filter(p => p.status === 'occupied').length;
-  const occupancyPct = totalPitches > 0 ? Math.round(occupiedPitches / totalPitches * 100) : '–';
+const renderTodayTab = () => {
+  const panel = document.getElementById('tab-today');
+  const t = today();
+  const present = state.guests.filter(isPresent);
+  const arrivals = state.requests
+    .filter((r) => r.type !== 'contact' && r.status === 'confirmed' && r.arrival && r.arrival <= t)
+    .sort((a, b) => a.arrival.localeCompare(b.arrival));
+  const upcoming = state.requests
+    .filter((r) => r.type !== 'contact' && r.status === 'confirmed' && r.arrival > t && r.arrival <= addDays(t, 7))
+    .sort((a, b) => a.arrival.localeCompare(b.arrival));
+  const departures = state.guests.filter((g) => g.departure && g.departure <= t)
+    .sort((a, b) => a.departure.localeCompare(b.departure));
+  const stayers = present.filter((g) => g.departure > t).sort((a, b) => pitchLabel(a).localeCompare(pitchLabel(b), 'de', { numeric: true }));
+  const openAmount = state.guests.filter((g) => !g.paid).reduce((s, g) => s + guestPrice(g), 0);
+  const newReq = openRequests();
+  const occupancy = state.pitches.length ? Math.round(state.pitches.filter((p) => p.status === 'occupied').length / state.pitches.length * 100) : 0;
+  const weekday = new Date(`${t}T00:00:00`).toLocaleDateString('de-AT', { weekday: 'long', day: 'numeric', month: 'long' });
 
   panel.innerHTML = `
+    <div class="today-head">
+      <div>
+        <p class="today-date">${escHtml(weekday)}</p>
+        <p class="today-sub">${present.length} Gäste am Platz · ${occupancy}% belegt</p>
+      </div>
+      <button class="btn btn-primary btn-sm" data-action="new-guest">+ Gast</button>
+    </div>
 
     <div class="stat-row">
-      <div class="stat-card stat-card-green">
-        <span class="stat-value">${allGuests.length}</span>
-        <span class="stat-label">Gäste aktiv</span>
-      </div>
-      <div class="stat-card stat-card-blue">
-        <span class="stat-value">${arrivalsToday}</span>
-        <span class="stat-label">Ankünfte heute</span>
-      </div>
-      <div class="stat-card stat-card-orange">
-        <span class="stat-value">${departuresToday}</span>
-        <span class="stat-label">Abreisen heute</span>
-      </div>
+      <button class="stat-card stat-card-blue" data-action="scroll-to" data-target="sec-arrivals">
+        <span class="stat-value">${arrivals.length}</span><span class="stat-label">Ankünfte</span>
+      </button>
+      <button class="stat-card stat-card-orange" data-action="scroll-to" data-target="sec-departures">
+        <span class="stat-value">${departures.length}</span><span class="stat-label">Abreisen</span>
+      </button>
+      <button class="stat-card stat-card-green" data-action="goto-tab" data-tab="requests">
+        <span class="stat-value">${newReq.length}</span><span class="stat-label">Anfragen</span>
+      </button>
       <div class="stat-card stat-card-neutral">
-        <span class="stat-value">${occupancyPct}${typeof occupancyPct === 'number' ? '%' : ''}</span>
-        <span class="stat-label">Auslastung</span>
+        <span class="stat-value stat-value-sm">${eur(openAmount)}</span><span class="stat-label">offen</span>
       </div>
     </div>
 
-    <div class="section-header">
-      <span class="section-title">Ankommend (${incoming.length})</span>
-    </div>
-    ${incoming.length === 0
-      ? `<p class="incoming-empty">Keine bestätigten Ankünfte in den nächsten 7 Tagen.</p>`
-      : `<div id="incoming-list">${incoming.map(r => renderIncomingCard(r)).join('')}</div>`
-    }
+    ${!state.mailConfigured ? '<p class="config-warning">📧 E-Mail-Versand nicht eingerichtet – Antworten gehen nicht raus.</p>' : ''}
 
-    <div class="section-header" style="margin-top:0.5rem">
-      <span class="section-title">Aktuelle Gäste (${allGuests.length})</span>
-      <button class="btn btn-sm btn-primary" id="add-guest-btn">+ Gast</button>
-    </div>
-    <div class="search-wrap">
-      <input class="input search-input" type="search" id="guest-search"
-        placeholder="Name oder Stellplatz suchen…"
-        value="${escHtml(search)}" autocomplete="off" />
-    </div>
-    ${guests.length === 0
-      ? `<div class="empty-state"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21l9-18 9 18"/><path d="M7 21v-4a2 2 0 012-2h6a2 2 0 012 2v4"/><path d="M12 3v3"/></svg></div><p>${search ? 'Keine Treffer.' : 'Keine Gäste eingecheckt.'}</p></div>`
-      : `<div id="guests-list">${guests.map(g => renderGuestCard(g)).join('')}</div>`
-    }
+    <section id="sec-arrivals">
+      <div class="section-header"><span class="section-title">Ankünfte heute (${arrivals.length})</span></div>
+      ${arrivals.length ? `<div class="list">${arrivals.map(renderArrivalRow).join('')}</div>` : '<p class="muted-line">Keine Ankünfte offen.</p>'}
+      ${upcoming.length ? `
+        <details class="upcoming">
+          <summary>Nächste 7 Tage (${upcoming.length})</summary>
+          <div class="list">${upcoming.map(renderArrivalRow).join('')}</div>
+        </details>` : ''}
+    </section>
+
+    <section id="sec-departures">
+      <div class="section-header"><span class="section-title">Abreisen (${departures.length})</span></div>
+      ${departures.length ? `<div class="list">${departures.map(renderDepartureRow).join('')}</div>` : '<p class="muted-line">Heute reist niemand ab.</p>'}
+    </section>
+
+    <section>
+      <div class="section-header"><span class="section-title">Am Platz (${stayers.length})</span></div>
+      ${stayers.length ? `<div class="list">${stayers.map(renderGuestRow).join('')}</div>` : '<p class="muted-line">Keine weiteren Gäste.</p>'}
+    </section>
   `;
-
-  bindCampingEvents();
 };
 
-const renderIncomingCard = (req) => `
-  <div class="card" data-id="${escHtml(req.id)}">
-    <button class="card-trigger" data-toggle="${escHtml(req.id)}">
-      <div class="card-trigger-main">
-        <span class="card-name">${escHtml(req.name)}</span>
-        <span class="card-sub">${escHtml(req.preferredPitch || 'Kein Wunschplatz')} · Anreise ${fmtDate(req.arrival)}</span>
-      </div>
-      <div class="card-trigger-end">
-        ${badgeHtml('Ankommend', 'incoming')}
-        <span class="card-chevron">▼</span>
-      </div>
-    </button>
-    <div class="card-body">
-      ${detailRow('📅', `${fmtDate(req.arrival)} – ${fmtDate(req.departure)}`, 'Zeitraum')}
-      ${emailRow(req.email)}
-      ${phoneRow(req.phone)}
-      ${detailRow('🚐', req.pitchTypes?.join(', '), 'Fahrzeug')}
-      ${detailRow('👥', [req.adults ? `${req.adults} Erw.` : '', req.children ? `${req.children} Kinder` : ''].filter(Boolean).join(', '))}
-      ${req.message ? detailRow('💬', req.message, 'Nachricht') : ''}
-      <div class="detail-divider"></div>
-      <button class="btn btn-primary btn-full checkin-from-booking-btn" data-id="${escHtml(req.id)}">
-        ✓ Jetzt einchecken
+const renderArrivalRow = (r) => {
+  const late = r.arrival < today();
+  return `
+    <div class="row-card">
+      <button class="row-main" data-action="open-request" data-id="${escHtml(r.id)}">
+        <span class="row-title">${escHtml(r.name)}</span>
+        <span class="row-sub">${escHtml(r.preferredPitch ? r.preferredPitch.replace(', Stellplatz ', ' ') : 'Kein Platz')} · ${fmtShort(r.arrival)}–${fmtShort(r.departure)} · ${escHtml(paxLabel(r))}</span>
+        ${late ? `<span class="row-warn">Anreise war ${fmtDate(r.arrival)} – noch nicht eingecheckt</span>` : ''}
       </button>
-      <button class="btn btn-danger btn-sm incoming-delete-btn" data-id="${escHtml(req.id)}" style="margin-top:0.5rem;width:100%">
-        Löschen
-      </button>
-    </div>
-  </div>
-`;
+      ${r.arrival <= today() ? `<button class="btn btn-primary btn-sm" data-action="checkin-request" data-id="${escHtml(r.id)}">Einchecken</button>` : `<span class="row-date">${fmtShort(r.arrival)}</span>`}
+    </div>`;
+};
 
-const renderGuestCard = (guest) => `
-  <div class="card" data-id="${escHtml(guest.id)}">
-    <button class="card-trigger" data-toggle="${escHtml(guest.id)}">
-      <div class="card-trigger-main">
-        <div class="card-name-wrap">
-          <span class="guest-dot ${guest.paid ? 'guest-dot-paid' : 'guest-dot-unpaid'}"></span>
-          <span class="card-name">${escHtml(guest.name)}</span>
-        </div>
-        <span class="card-sub">${escHtml(guest.stellplatz)} ${escHtml(String(guest.stellplatznummer))} · ${fmtDate(guest.arrival)} – ${fmtDate(guest.departure)}</span>
-      </div>
-      <div class="card-trigger-end">
-        <span class="card-chevron">▼</span>
-      </div>
+const paidChip = (g) => (g.paid
+  ? `<span class="chip chip-ok">bezahlt</span>`
+  : guestPrice(g) > 0 ? `<span class="chip chip-warn">${eur(guestPrice(g))} offen</span>` : '');
+
+const renderDepartureRow = (g) => `
+  <div class="row-card">
+    <button class="row-main" data-action="open-guest" data-id="${escHtml(g.id)}">
+      <span class="row-title">${escHtml(g.name)} ${paidChip(g)}</span>
+      <span class="row-sub">${escHtml(pitchLabel(g))} · ${g.departure < today() ? `<b class="text-red">Abreise war ${fmtDate(g.departure)}</b>` : 'reist heute ab'}</span>
     </button>
-    <div class="card-body">
-      ${emailRow(guest.email)}
-      ${phoneRow(guest.phone)}
-      ${detailRow('🚐', guest.pitchTypes, 'Fahrzeug')}
-      ${detailRow('👥', [guest.adults ? `${guest.adults} Erw.` : '', guest.children ? `${guest.children} Kinder` : ''].filter(Boolean).join(', '))}
-      ${guest.childrenAge ? detailRow('🎒', guest.childrenAge, 'Alter Kinder') : ''}
-      ${guest.notes ? detailRow('📝', guest.notes, 'Notiz') : ''}
-      <div class="detail-divider"></div>
-      <div class="toggle-row">
-        <span>Bezahlt</span>
-        <button type="button" class="toggle ${guest.paid ? 'is-on' : ''} paid-toggle-btn"
-          data-id="${escHtml(guest.id)}" data-paid="${guest.paid ? 'true' : 'false'}"
-          aria-pressed="${guest.paid ? 'true' : 'false'}">
-        </button>
-      </div>
-      <div class="btn-row" style="margin-top:0.5rem">
-        <button class="btn btn-outline btn-sm checkout-btn" data-id="${escHtml(guest.id)}">
-          Auschecken
-        </button>
-        <button class="btn btn-ghost btn-sm meldezettel-btn" data-id="${escHtml(guest.id)}">
-          🖨 Meldezettel
-        </button>
-        <button class="btn btn-danger btn-sm guest-delete-btn" data-id="${escHtml(guest.id)}" style="margin-left:auto">
-          Löschen
-        </button>
-      </div>
+    <div class="row-actions">
+      ${!g.paid ? `<button class="btn btn-outline btn-sm" data-action="mark-paid" data-id="${escHtml(g.id)}">Bezahlt</button>` : ''}
+      <button class="btn btn-primary btn-sm" data-action="checkout" data-id="${escHtml(g.id)}">Auschecken</button>
     </div>
-  </div>
-`;
+  </div>`;
 
-const printMeldezettel = (guestId) => {
-  const guest = state.guests.find(g => g.id === guestId);
-  if (!guest) return;
-  const nights = (() => {
-    const a = new Date(`${guest.arrival}T00:00:00`);
-    const d = new Date(`${guest.departure}T00:00:00`);
-    return Math.max(1, Math.round((d - a) / 86400000));
-  })();
-  const html = `<!DOCTYPE html>
-<html lang="de"><head><meta charset="UTF-8">
-<title>Meldezettel – ${escHtml(guest.name)}</title>
-<style>
-  body{font-family:Arial,sans-serif;padding:2cm;color:#000;font-size:12pt}
-  h1{font-size:20pt;margin:0 0 4px}
-  .sub{color:#555;font-size:11pt;margin:0 0 1.5cm}
-  table{width:100%;border-collapse:collapse}
-  td{padding:7px 10px;border-bottom:1px solid #ddd;vertical-align:top}
-  td:first-child{font-weight:bold;width:38%;color:#333}
-  .sig{margin-top:2.5cm;display:flex;gap:3cm}
-  .sig-line{flex:1;border-top:1px solid #000;padding-top:6px;font-size:10pt;color:#555}
-  .footer{margin-top:1.5cm;font-size:9pt;color:#999;text-align:center}
-  @media print{body{padding:1cm}}
-</style></head><body>
-<h1>Meldezettel</h1>
-<p class="sub">Hiasen Hof am Thiersee · Campingplatz</p>
-<table>
-  <tr><td>Name</td><td>${escHtml(guest.name)}</td></tr>
-  <tr><td>E-Mail</td><td>${escHtml(guest.email || '–')}</td></tr>
-  <tr><td>Telefon</td><td>${escHtml(guest.phone || '–')}</td></tr>
-  <tr><td>Stellplatz</td><td>${escHtml(guest.stellplatz)} Nr. ${escHtml(String(guest.stellplatznummer))}</td></tr>
-  <tr><td>Anreise</td><td>${fmtDate(guest.arrival)}</td></tr>
-  <tr><td>Abreise</td><td>${fmtDate(guest.departure)}</td></tr>
-  <tr><td>Aufenthalt</td><td>${nights} ${nights !== 1 ? 'Nächte' : 'Nacht'}</td></tr>
-  <tr><td>Erwachsene</td><td>${guest.adults || 1}</td></tr>
-  <tr><td>Kinder</td><td>${guest.children || 0}${guest.childrenAge ? ` (Alter: ${escHtml(guest.childrenAge)})` : ''}</td></tr>
-  <tr><td>Fahrzeug / Typ</td><td>${escHtml(guest.pitchTypes || '–')}</td></tr>
-  <tr><td>Bezahlt</td><td>${guest.paid ? 'Ja ✓' : 'Nein'}</td></tr>
-  ${guest.notes ? `<tr><td>Notizen</td><td>${escHtml(guest.notes)}</td></tr>` : ''}
-</table>
-<div class="sig">
-  <div class="sig-line">Unterschrift Gast</div>
-  <div class="sig-line">Datum / Stempel</div>
-</div>
-<p class="footer">Ausgestellt am ${new Date().toLocaleDateString('de-AT')} · Hiasen Hof am Thiersee · +43 664 885 305 24</p>
-<script>window.addEventListener('load',()=>{setTimeout(()=>window.print(),200);});window.onafterprint=()=>window.close();<\/script>
-</body></html>`;
-  const blob = new Blob([html], { type: 'text/html; charset=utf-8' });
-  const url  = URL.createObjectURL(blob);
-  const w    = window.open(url, '_blank');
-  if (!w) showToast('Popup blockiert – bitte Popups für diese Seite erlauben', 'error');
-  setTimeout(() => URL.revokeObjectURL(url), 300_000); // 5 Minuten – genug Zeit zum Drucken
-};
+const renderGuestRow = (g) => `
+  <div class="row-card">
+    <button class="row-main" data-action="open-guest" data-id="${escHtml(g.id)}">
+      <span class="row-title">${escHtml(g.name)} ${paidChip(g)}</span>
+      <span class="row-sub">${escHtml(pitchLabel(g))} · ${fmtShort(g.arrival)}–${fmtShort(g.departure)}${paxLabel(g) ? ` · ${escHtml(paxLabel(g))}` : ''}${g.arrival > today() ? ' · <b>vorab eingecheckt</b>' : ''}</span>
+    </button>
+  </div>`;
 
-const bindCampingEvents = () => {
-  // Karten auf/zuklappen
-  document.querySelectorAll('[data-toggle]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const card = btn.closest('.card');
-      card.classList.toggle('is-open');
-    });
-  });
+on('scroll-to', (el) => document.getElementById(el.dataset.target)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
 
-  // Gast manuell anlegen
-  document.getElementById('add-guest-btn')?.addEventListener('click', () => openGuestModal());
+// ─── TAB: BELEGUNG ────────────────────────────────────────────────────────────
 
-  // Einchecken aus Buchung
-  document.querySelectorAll('.checkin-from-booking-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const req = state.requests.find(r => r.id === btn.dataset.id);
-      if (req) openGuestModal(req);
-    });
-  });
+const PLAN_COL = 34; // px je Tag
 
-  // Bezahlt-Toggle (optimistisch: sofort UI + State, Speichern im Hintergrund)
-  document.querySelectorAll('.paid-toggle-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const id   = btn.dataset.id;
-      const paid = btn.dataset.paid !== 'true';
+const renderPlanTab = () => {
+  const panel = document.getElementById('tab-plan');
+  const { from, days, zone, data } = state.plan;
+  const dates = Array.from({ length: days }, (_, i) => addDays(from, i));
+  const zones = [...new Map(state.pitches.map((p) => [p.zone, p.zoneLabel || p.zone]))];
+  const rows = (data?.pitches || []).filter((p) => zone === 'all' || p.zone === zone);
+  const t = today();
 
-      // 1. Toggle-Button sofort aktualisieren
-      btn.classList.toggle('is-on', paid);
-      btn.dataset.paid = String(paid);
-      btn.setAttribute('aria-pressed', String(paid));
+  const freePerDay = dates.map((d) => rows.filter((r) => !r.entries.some((e) => e.from <= d && d < e.to) && (!r.baseStatus || r.baseStatus === 'free')).length);
 
-      // 2. Guest-Dot in der Karte sofort aktualisieren
-      const card = btn.closest('.card');
-      const dot  = card?.querySelector('.guest-dot');
-      if (dot) {
-        dot.className = `guest-dot ${paid ? 'guest-dot-paid' : 'guest-dot-unpaid'}`;
-      }
+  const head = dates.map((d) => {
+    const day = new Date(`${d}T00:00:00`);
+    const we = day.getDay() === 0 || day.getDay() === 6;
+    return `<div class="plan-day ${d === t ? 'is-today' : ''} ${we ? 'is-weekend' : ''}">
+      <span>${day.toLocaleDateString('de-AT', { weekday: 'short' }).slice(0, 2)}</span><b>${day.getDate()}</b></div>`;
+  }).join('');
 
-      // 3. State sofort aktualisieren
-      const guest = state.guests.find(g => g.id === id);
-      if (guest) guest.paid = paid;
+  const bar = (e) => {
+    const start = e.from < from ? from : e.from;
+    const end = e.to > dates[dates.length - 1] ? addDays(dates[dates.length - 1], 1) : e.to;
+    const left = daysBetween(from, start) * PLAN_COL + (e.from >= from ? PLAN_COL / 2 : 0);
+    const width = Math.max(10, daysBetween(start, end) * PLAN_COL - (e.from >= from ? PLAN_COL / 2 : 0) + (e.to <= end ? PLAN_COL / 2 : 0) - 2);
+    const act = e.type === 'guest' ? 'open-guest' : e.type === 'booking' ? 'open-request' : 'noop';
+    return `<button class="plan-bar plan-${e.type}${e.type === 'guest' && !e.paid ? ' is-unpaid' : ''}" style="left:${left}px;width:${width}px"
+      data-action="${act}" data-id="${escHtml(e.id)}" title="${escHtml(e.name)} ${fmtDate(e.from)}–${fmtDate(e.to)}">${escHtml(e.name)}</button>`;
+  };
 
-      // 4. Im Hintergrund speichern
-      api(`/api/app/guests/${id}`, { method: 'PATCH', body: JSON.stringify({ paid }) })
-        .then(() => showToast(paid ? 'Als bezahlt markiert' : 'Als offen markiert', 'success'))
-        .catch(err => {
-          // Zurücksetzen bei Fehler
-          btn.classList.toggle('is-on', !paid);
-          btn.dataset.paid = String(!paid);
-          if (dot) dot.className = `guest-dot ${!paid ? 'guest-dot-paid' : 'guest-dot-unpaid'}`;
-          if (guest) guest.paid = !paid;
-          showToast(err.message, 'error');
-        });
-    });
-  });
-
-  // Schnellsuche
-  document.getElementById('guest-search')?.addEventListener('input', (e) => {
-    state.guestSearch = e.target.value;
-    const cursorPos = e.target.selectionStart;
-    renderCampingTab();
-    const newInput = document.getElementById('guest-search');
-    if (newInput) {
-      newInput.focus();
-      try { newInput.setSelectionRange(cursorPos, cursorPos); } catch {}
-    }
-  });
-
-  // Meldezettel drucken
-  document.querySelectorAll('.meldezettel-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      printMeldezettel(btn.dataset.id);
-    });
-  });
-
-  // Auschecken
-  document.querySelectorAll('.checkout-btn').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      if (!confirm('Gast wirklich auschecken?')) return;
-      const id = btn.dataset.id;
-      btn.disabled = true;
-      try {
-        await api(`/api/app/guests/${id}`, { method: 'DELETE' });
-        state.guests = state.guests.filter(g => g.id !== id);
-        showToast('Gast ausgecheckt', 'success');
-        renderCampingTab();
-        // Stellplätze im Hintergrund aktualisieren
-        api(`/api/app/pitches?date=${state.selectedWeekDay || state.today || todayStr()}`)
-          .then(d => { state.pitches = d.pitches || []; if (state.activeTab === 'pitches') renderPitchesTab(); })
-          .catch(() => {});
-      } catch (err) {
-        showToast(err.message, 'error');
-        btn.disabled = false;
-      }
-    });
-  });
-
-  // Gast löschen (z.B. bei Absage)
-  document.querySelectorAll('.guest-delete-btn').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      if (!confirm('Gast wirklich löschen?')) return;
-      const id = btn.dataset.id;
-      btn.disabled = true;
-      try {
-        await api(`/api/app/guests/${id}`, { method: 'DELETE' });
-        state.guests = state.guests.filter(g => g.id !== id);
-        showToast('Gast gelöscht', 'success');
-        renderCampingTab();
-        // Stellplätze im Hintergrund aktualisieren
-        api(`/api/app/pitches?date=${state.selectedWeekDay || state.today || todayStr()}`)
-          .then(d => { state.pitches = d.pitches || []; if (state.activeTab === 'pitches') renderPitchesTab(); })
-          .catch(() => {});
-      } catch (err) {
-        showToast(err.message, 'error');
-        btn.disabled = false;
-      }
-    });
-  });
-
-  // Ankommende Anfrage löschen (bei Absage vor Anreise)
-  document.querySelectorAll('.incoming-delete-btn').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      if (!confirm('Ankommenden Gast wirklich löschen?')) return;
-      const id = btn.dataset.id;
-      btn.disabled = true;
-      try {
-        await api(`/api/app/requests/${id}`, { method: 'DELETE' });
-        state.requests = state.requests.filter(r => r.id !== id);
-        showToast('Gelöscht', 'success');
-        renderCampingTab();
-        // Stellplätze im Hintergrund aktualisieren (Reservierung verschwindet)
-        api(`/api/app/pitches?date=${state.selectedWeekDay || state.today || todayStr()}`)
-          .then(d => { state.pitches = d.pitches || []; if (state.activeTab === 'pitches') renderPitchesTab(); })
-          .catch(() => {});
-      } catch (err) {
-        showToast(err.message, 'error');
-        btn.disabled = false;
-      }
-    });
-  });
-};
-
-// ─── TAB: STELLPLÄTZE ─────────────────────────────────────────────────────────
-
-const renderPitchesTab = () => {
-  const panel = document.getElementById('tab-pitches');
-  const weekStart = state.weekFrom || todayStr();
-  const weekEnd = addDays(weekStart, 6);
-
-  const zones = [...new Set(state.pitches.map(p => p.zone))];
+  const rowHtml = (r) => `
+    <div class="plan-row">
+      <div class="plan-label">${escHtml(r.zoneLabel.replace('Seeplatz', 'See').replace('Wiese ', 'W'))} ${r.number}</div>
+      <div class="plan-track ${r.baseStatus && r.baseStatus !== 'free' ? 'is-blocked' : ''}" style="width:${days * PLAN_COL}px">
+        ${dates.map((d) => `<button class="plan-cell ${d === t ? 'is-today' : ''}" data-action="plan-cell" data-zone="${escHtml(r.zone)}" data-number="${r.number}" data-date="${d}" aria-label="${escHtml(r.zoneLabel)} ${r.number} am ${fmtDate(d)}"></button>`).join('')}
+        ${r.entries.map(bar).join('')}
+      </div>
+    </div>`;
 
   panel.innerHTML = `
-
-    <!-- Wochennavigation -->
-    <div class="week-nav" style="margin-top:0.25rem">
-      <button class="btn-icon" id="week-prev" aria-label="Vorherige Woche">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
-      </button>
-      <span class="week-nav-label">${fmtDate(weekStart)} – ${fmtDate(weekEnd)}</span>
-      <button class="btn-icon" id="week-next" aria-label="Nächste Woche">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
-      </button>
+    <div class="plan-toolbar">
+      <button class="btn-icon" data-action="plan-shift" data-days="-7" aria-label="Woche zurück">‹</button>
+      <button class="btn btn-outline btn-sm" data-action="plan-today">Heute</button>
+      <span class="plan-range">${fmtShort(from)} – ${fmtShort(dates[dates.length - 1])}</span>
+      <input class="input plan-date" type="date" value="${from}" aria-label="Startdatum" />
+      <button class="btn-icon" data-action="plan-shift" data-days="7" aria-label="Woche vor">›</button>
     </div>
-
-    <!-- Wochenstreifen -->
-    <div class="week-strip">
-      ${state.weekData.map(day => `
-        <button class="week-day ${day.date === (state.today || todayStr()) ? 'is-today' : ''} ${day.date === state.selectedWeekDay ? 'is-selected' : ''}"
-          data-date="${escHtml(day.date)}" aria-label="${escHtml(day.dayDate)}, ${day.free ?? day.occupied} frei">
-          <span class="week-day-name">${escHtml(day.dayName)}</span>
-          <span class="week-day-date">${escHtml(day.dayDate)}</span>
-          <span class="week-day-count">${day.free ?? day.occupied}</span>
-          <span class="week-day-label">frei</span>
-        </button>
-      `).join('')}
+    <div class="chip-group plan-zones">
+      <button class="chip ${zone === 'all' ? 'is-on' : ''}" data-action="plan-zone" data-zone="all">Alle</button>
+      ${zones.map(([z, l]) => `<button class="chip ${zone === z ? 'is-on' : ''}" data-action="plan-zone" data-zone="${escHtml(z)}">${escHtml(l)}</button>`).join('')}
     </div>
-
-    <!-- Zonen als Dropdowns -->
-    <div class="zone-groups" style="margin-top:0.25rem">
-      ${zones.map(zone => renderZoneGroup(zone)).join('')}
+    <div class="plan-legend">
+      <span><i class="plan-dot plan-guest"></i>Gast</span><span><i class="plan-dot plan-guest is-unpaid"></i>offen</span>
+      <span><i class="plan-dot plan-booking"></i>Reserviert</span><span><i class="plan-dot plan-block"></i>Gesperrt</span>
+      <span class="muted">Freies Feld antippen = Gast/Reservierung</span>
     </div>
-  `;
-
-  bindPitchEvents();
-};
-
-const renderZoneGroup = (zone) => {
-  const pitches = state.pitches.filter(p => p.zone === zone);
-  const zoneLabel = pitches[0]?.zoneLabel || zone;
-  const isOpen = state.openZones?.has(zone) ?? false;
-
-  const free     = pitches.filter(p => p.status === 'free').length;
-  const reserved = pitches.filter(p => p.status === 'reserved').length;
-  const occupied = pitches.filter(p => p.status === 'occupied').length;
-  const blocked  = pitches.filter(p => p.status === 'blocked').length;
-
-  const countDots = `
-    <span class="zone-count ${free === 0 ? 'is-zero' : ''}"><span class="status-dot free"></span>${free} frei</span>
-    ${reserved > 0 ? `<span class="zone-count"><span class="status-dot reserved"></span>${reserved} res.</span>` : ''}
-    <span class="zone-count ${occupied === 0 ? 'is-zero' : ''}"><span class="status-dot occupied"></span>${occupied} bel.</span>
-    ${blocked > 0 ? `<span class="zone-count"><span class="status-dot blocked"></span>${blocked} gesp.</span>` : ''}
-  `;
-
-  return `
-    <div class="zone-group">
-      <button class="zone-header ${isOpen ? 'is-open' : ''}" data-zone="${escHtml(zone)}">
-        <span class="zone-header-name">${escHtml(zoneLabel)}</span>
-        <div class="zone-counts">${countDots}</div>
-        <span class="zone-chevron">▼</span>
-      </button>
-      <div class="zone-pitches ${isOpen ? '' : 'hidden'}">
-        ${pitches.map(p => renderPitchRow(p)).join('')}
+    ${!data ? '<p class="muted-line">Lade Belegung…</p>' : `
+    <div class="plan-scroll">
+      <div class="plan-grid">
+        <div class="plan-row plan-head"><div class="plan-label">Platz</div><div class="plan-days" style="width:${days * PLAN_COL}px">${head}</div></div>
+        <div class="plan-row plan-free"><div class="plan-label">frei</div><div class="plan-days" style="width:${days * PLAN_COL}px">${freePerDay.map((n) => `<div class="plan-day"><b>${n}</b></div>`).join('')}</div></div>
+        ${rows.map(rowHtml).join('')}
       </div>
-    </div>
+    </div>`}
   `;
-};
-
-const renderPitchRow = (pitch) => {
-  const guestName = pitch.currentGuest?.name || '';
-  const departure = pitch.currentGuest?.departure || '';
-
-  return `
-    <div class="pitch-row">
-      <span class="status-dot ${escHtml(pitch.status)}"></span>
-      <span class="pitch-row-number">Nr. ${escHtml(String(pitch.number))}</span>
-      ${guestName
-        ? `<span class="pitch-row-guest">${escHtml(guestName)}</span>${departure ? `<span class="pitch-row-until">bis ${escHtml(fmtDate(departure))}</span>` : ''}`
-        : pitch.status === 'blocked'
-          ? `<span class="pitch-row-guest">Gesperrt${pitch.block?.note ? ` · ${escHtml(pitch.block.note)}` : ''}</span>${pitch.block?.to ? `<span class="pitch-row-until">bis ${escHtml(fmtDate(pitch.block.to))}</span>` : ''}`
-        : pitch.status === 'reserved'
-          ? `<span class="pitch-row-guest">${escHtml(pitch.nextBooking?.name || 'Reserviert')}</span><span class="pitch-row-until">Reserviert bis ${escHtml(fmtDate(pitch.nextBooking?.departure))}</span>`
-          : pitch.nextBooking
-            ? `<span class="pitch-row-free">Frei</span><span class="pitch-row-until">frei bis ${escHtml(fmtDate(pitch.nextBooking.arrival))}</span>`
-            : `<span class="pitch-row-free">Frei</span>`
-      }
-    </div>
-  `;
-};
-
-const bindPitchEvents = () => {
-  document.getElementById('week-prev')?.addEventListener('click', async () => {
-    const newFrom = addDays(state.weekFrom, -7);
-    try {
-      await loadWeek(newFrom);
-      state.selectedWeekDay = state.weekFrom;
-      const data = await api(`/api/app/pitches?date=${state.selectedWeekDay}`);
-      state.pitches = data.pitches || [];
-      renderPitchesTab();
-    } catch (err) { showToast(err.message, 'error'); }
-  });
-
-  document.getElementById('week-next')?.addEventListener('click', async () => {
-    const newFrom = addDays(state.weekFrom, 7);
-    try {
-      await loadWeek(newFrom);
-      state.selectedWeekDay = state.weekFrom;
-      const data = await api(`/api/app/pitches?date=${state.selectedWeekDay}`);
-      state.pitches = data.pitches || [];
-      renderPitchesTab();
-    } catch (err) { showToast(err.message, 'error'); }
-  });
-
-  document.querySelectorAll('.week-day').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      state.selectedWeekDay = btn.dataset.date;
-      document.querySelectorAll('.week-day').forEach(b => b.classList.remove('is-selected'));
-      btn.classList.add('is-selected');
-      try {
-        const data = await api(`/api/app/pitches?date=${state.selectedWeekDay}`);
-        state.pitches = data.pitches || [];
-        const zonesEl = document.querySelector('#tab-pitches .zone-groups');
-        if (zonesEl) {
-          const zones = [...new Set(state.pitches.map(p => p.zone))];
-          zonesEl.innerHTML = zones.map(zone => renderZoneGroup(zone)).join('');
-          bindZoneEvents();
-        }
-      } catch (err) { showToast(err.message, 'error'); }
-    });
-  });
-
-  bindZoneEvents();
-};
-
-const bindZoneEvents = () => {
-  if (!state.openZones) state.openZones = new Set();
-  document.querySelectorAll('.zone-header').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const zone = btn.dataset.zone;
-      const pitchesEl = btn.nextElementSibling;
-      const isOpen = state.openZones.has(zone);
-      if (isOpen) {
-        state.openZones.delete(zone);
-        btn.classList.remove('is-open');
-        pitchesEl.classList.add('hidden');
-      } else {
-        state.openZones.add(zone);
-        btn.classList.add('is-open');
-        pitchesEl.classList.remove('hidden');
-      }
-    });
+  panel.querySelector('.plan-date')?.addEventListener('change', (e) => {
+    if (!e.target.value) return;
+    state.plan.from = e.target.value;
+    reloadPlan();
   });
 };
+
+const reloadPlan = async () => {
+  try { await loadPlan(); renderPlanTab(); } catch (err) { showToast(err.message, 'error'); }
+};
+on('plan-shift', (el) => { state.plan.from = addDays(state.plan.from, Number(el.dataset.days)); reloadPlan(); });
+on('plan-today', () => { state.plan.from = addDays(today(), -1); reloadPlan(); });
+on('plan-zone', (el) => { state.plan.zone = el.dataset.zone; renderPlanTab(); });
+on('noop', () => {});
+on('plan-cell', (el) => {
+  const date = el.dataset.date < today() ? today() : el.dataset.date;
+  openGuestForm({ mode: 'new', zone: el.dataset.zone, number: Number(el.dataset.number), arrival: date });
+});
 
 // ─── TAB: ANFRAGEN ────────────────────────────────────────────────────────────
 
+const REQUEST_FILTERS = [
+  { key: 'new', label: 'Neu', test: (r) => r.status === 'new' },
+  { key: 'confirmed', label: 'Bestätigt', test: (r) => r.type !== 'contact' && r.status === 'confirmed' },
+  { key: 'closed', label: 'Erledigt', test: (r) => ['done', 'cancelled'].includes(r.status) },
+  { key: 'all', label: 'Alle', test: () => true },
+];
+
 const renderRequestsTab = () => {
   const panel = document.getElementById('tab-requests');
-  const filters = [
-    { key: 'new', label: 'Neu' },
-    { key: 'confirmed', label: 'Bestätigt' },
-    { key: 'cancelled', label: 'Abgelehnt' },
-    { key: 'all', label: 'Alle' },
-  ];
-
-  const filtered = state.requests.filter(r =>
-    state.requestFilter === 'all' ? true : r.status === state.requestFilter
-  ).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-
-  const counts = {
-    new: state.requests.filter(r => r.status === 'new').length,
-    confirmed: state.requests.filter(r => r.status === 'confirmed').length,
-    cancelled: state.requests.filter(r => r.status === 'cancelled').length,
-    all: state.requests.length,
-  };
-
+  const f = REQUEST_FILTERS.find((x) => x.key === state.requestFilter) || REQUEST_FILTERS[0];
+  const list = state.requests.filter(f.test).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   panel.innerHTML = `
-    ${!state.mailConfigured ? `<p class="config-warning" style="margin-top:0.5rem">📧 E-Mail-Versand nicht eingerichtet (SMTP fehlt) – Antworten und Bestätigungen gehen nicht raus</p>` : ''}
-
+    ${!state.mailConfigured ? '<p class="config-warning">📧 E-Mail-Versand nicht eingerichtet – Antworten gehen nicht raus.</p>' : ''}
     <div class="filter-tabs">
-      ${filters.map(f => `
-        <button class="filter-tab ${state.requestFilter === f.key ? 'is-active' : ''}" data-filter="${escHtml(f.key)}">
-          ${escHtml(f.label)} (${counts[f.key]})
-        </button>
-      `).join('')}
+      ${REQUEST_FILTERS.map((x) => `<button class="filter-tab ${x.key === f.key ? 'is-active' : ''}" data-action="request-filter" data-filter="${x.key}">${x.label} (${state.requests.filter(x.test).length})</button>`).join('')}
     </div>
-
-    ${filtered.length === 0
-      ? `<div class="empty-state"><div class="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M9 7h6M9 11h6M9 15h4"/></svg></div><p>Keine Anfragen.</p></div>`
-      : `<div id="requests-list" style="display:flex;flex-direction:column;gap:0.5rem">${filtered.map(r => renderRequestCard(r)).join('')}</div>`
-    }
+    ${list.length ? `<div class="stack">${list.map(renderRequestCard).join('')}</div>` : emptyState('Keine Anfragen.')}
   `;
-
-  bindRequestEvents();
 };
+on('request-filter', (el) => { state.requestFilter = el.dataset.filter; renderRequestsTab(); });
 
-// Zeigt nur Probleme an: fehlgeschlagene oder nicht versendete Website-Mails
+const STATUS_LABEL = { new: 'Neu', confirmed: 'Bestätigt', cancelled: 'Abgesagt', done: 'Erledigt' };
+
 const mailStatusHtml = (mail) => {
   if (!mail) return '';
   const label = { notify: 'Mail an Campingplatz', guest: 'Bestätigung an Gast' };
   const problems = ['notify', 'guest']
     .filter((key) => mail[key] && mail[key].status && mail[key].status !== 'sent')
     .map((key) => `${label[key]}: ${mail[key].status === 'failed' ? 'fehlgeschlagen' : 'nicht versendet'}`);
-  if (problems.length === 0) return '';
-  const detail = ['notify', 'guest'].map((key) => mail[key]?.error).filter(Boolean).join(' · ');
-  return `<p class="config-warning" style="margin:0.4rem 0 0" title="${escHtml(detail)}">📧 ${escHtml(problems.join(' · '))}</p>`;
+  return problems.length ? `<p class="config-warning">📧 ${escHtml(problems.join(' · '))}</p>` : '';
 };
 
-const renderRequestCard = (req) => {
-  const statusLabels = { new: 'Neu', confirmed: 'Bestätigt', cancelled: 'Abgelehnt', done: 'Erledigt' };
-  const statusBadge  = { new: 'new', confirmed: 'confirmed', cancelled: 'cancelled', done: 'paid' };
-
-  const confirmTpl = `wir freuen uns, Ihre Buchungsanfrage bestätigen zu können.\n\nWir erwarten Sie am ${fmtDate(req.arrival)}${req.preferredPitch ? ` auf ${req.preferredPitch}` : ''}.\n\nBei Fragen stehen wir Ihnen gerne zur Verfügung.\n\nMit freundlichen Grüßen\nIhr Team vom Hiasen Hof am Thiersee`;
-  const cancelTpl  = `vielen Dank für Ihre Anfrage.\n\nLeider müssen wir Ihnen mitteilen, dass wir Ihre Buchung für den gewünschten Zeitraum leider nicht ermöglichen können.\n\nWir hoffen, Sie zu einem anderen Zeitpunkt bei uns begrüßen zu dürfen.\n\nMit freundlichen Grüßen\nIhr Team vom Hiasen Hof am Thiersee`;
-  const replyTpl   = `vielen Dank für Ihre Anfrage.\n\n\n\nMit freundlichen Grüßen\nIhr Team vom Hiasen Hof am Thiersee`;
-
-  const pax = [req.adults ? `${req.adults} Erw.` : '', req.children ? `${req.children} Kinder` : ''].filter(Boolean).join(', ');
-  const dis = !state.mailConfigured ? 'disabled title="E-Mail-Versand nicht eingerichtet"' : '';
+const renderRequestCard = (r) => {
+  const isContact = r.type === 'contact';
+  const created = r.createdAt ? new Date(r.createdAt).toLocaleString('de-AT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+  const head = isContact
+    ? `<span class="req-kind">✉️ Kontakt</span><span class="req-sub">${escHtml(r.subject || 'Allgemeine Anfrage')}</span>`
+    : `<span class="req-sub">${escHtml(r.preferredPitch ? r.preferredPitch.replace(', Stellplatz ', ' ') : 'Kein Wunschplatz')}</span>
+       <span class="req-dates">${fmtDate(r.arrival)} – ${fmtDate(r.departure)} · ${nightsLabel(r.nights || 0)}${paxLabel(r) ? ` · ${escHtml(paxLabel(r))}` : ''}</span>`;
+  const conflict = r.conflicts?.length ? `<p class="req-conflict">⚠️ Platz belegt: ${escHtml(r.conflicts.join(', '))}</p>` : '';
+  const actionsHtml = isContact
+    ? `${r.status !== 'done' ? `<button class="btn btn-outline btn-sm" data-action="request-done" data-id="${escHtml(r.id)}">Erledigt</button>` : ''}
+       <button class="btn btn-primary btn-sm" data-action="request-reply" data-id="${escHtml(r.id)}" data-mode="reply">Antworten</button>`
+    : r.status === 'new'
+      ? `<button class="btn btn-outline btn-sm" data-action="request-reply" data-id="${escHtml(r.id)}" data-mode="cancel">Absagen</button>
+         <button class="btn btn-outline btn-sm" data-action="request-reply" data-id="${escHtml(r.id)}" data-mode="reply">Antworten</button>
+         <button class="btn btn-primary btn-sm" data-action="request-reply" data-id="${escHtml(r.id)}" data-mode="confirm">Bestätigen</button>`
+      : r.status === 'confirmed'
+        ? `<button class="btn btn-outline btn-sm" data-action="request-reply" data-id="${escHtml(r.id)}" data-mode="cancel">Stornieren</button>
+           <button class="btn btn-outline btn-sm" data-action="request-reply" data-id="${escHtml(r.id)}" data-mode="reply">Antworten</button>
+           ${r.arrival <= today() ? `<button class="btn btn-primary btn-sm" data-action="checkin-request" data-id="${escHtml(r.id)}">Einchecken</button>` : ''}`
+        : `<button class="btn btn-outline btn-sm" data-action="request-reply" data-id="${escHtml(r.id)}" data-mode="reply">Antworten</button>`;
 
   return `
-    <div class="req-card req-card-${escHtml(req.status || 'new')}" data-id="${escHtml(req.id)}">
+    <article class="req-card req-card-${escHtml(r.status)}" id="req-${escHtml(r.id)}">
       <div class="req-card-top">
         <div class="req-card-info">
-          <span class="req-name">${escHtml(req.name)}</span>
-          <span class="req-sub">${escHtml(req.preferredPitch || 'Kein Wunschplatz')}</span>
-          <span class="req-dates">${fmtDate(req.arrival)} – ${fmtDate(req.departure)}${pax ? ` · ${escHtml(pax)}` : ''}</span>
-          <div class="req-meta">
-            ${req.email ? `<span>${escHtml(req.email)}</span>` : ''}
-            ${req.phone ? `<span>${escHtml(req.phone)}</span>` : ''}
-            ${req.pitchTypes?.length ? `<span>${escHtml(req.pitchTypes.join(', '))}</span>` : ''}
-            ${req.estimatedTotal ? `<span>${escHtml(req.estimatedTotal)}</span>` : ''}
-          </div>
-          ${req.message ? `<p class="req-message">${escHtml(req.message)}</p>` : ''}
-          ${mailStatusHtml(req.mail)}
+          <span class="req-name">${escHtml(r.name)}</span>
+          ${head}
         </div>
-        <span class="badge badge-${escHtml(statusBadge[req.status] || 'new')}">${escHtml(statusLabels[req.status] || req.status)}</span>
+        <div class="req-side">
+          <span class="badge badge-${escHtml(r.status === 'done' ? 'paid' : r.status)}">${escHtml(STATUS_LABEL[r.status] || r.status)}</span>
+          ${!isContact && r.calculatedTotal ? `<span class="req-price">${eur(r.calculatedTotal)}</span>` : ''}
+        </div>
       </div>
-
+      ${conflict}
+      <div class="req-meta">
+        ${r.email ? `<a href="mailto:${escHtml(r.email)}">${escHtml(r.email)}</a>` : ''}
+        ${r.phone ? `<a href="tel:${escHtml(r.phone.replace(/\s/g, ''))}">${escHtml(r.phone)}</a>` : ''}
+        ${r.pitchTypes?.length ? `<span>${escHtml(r.pitchTypes.join(', '))}</span>` : ''}
+        ${r.city || r.country ? `<span>${escHtml([r.city, r.country].filter(Boolean).join(', '))}</span>` : ''}
+        ${r.source === 'app' ? '<span>in App angelegt</span>' : created ? `<span>eingegangen ${escHtml(created)}</span>` : ''}
+      </div>
+      ${r.message ? `<p class="req-message">${escHtml(r.message)}</p>` : ''}
+      ${r.notes ? `<p class="req-message">📝 ${escHtml(r.notes)}</p>` : ''}
+      ${mailStatusHtml(r.mail)}
       <div class="req-actions">
-        <button class="btn btn-danger btn-sm req-delete-btn" data-id="${escHtml(req.id)}">Löschen</button>
-        <button class="btn btn-outline btn-sm req-reply-toggle" data-id="${escHtml(req.id)}">Antworten</button>
+        <button class="btn btn-ghost btn-sm req-delete" data-action="request-delete" data-id="${escHtml(r.id)}">Löschen</button>
+        ${actionsHtml}
       </div>
+      <div class="req-reply hidden"></div>
+    </article>`;
+};
 
-      <div class="req-reply hidden" data-id="${escHtml(req.id)}">
-        <textarea class="textarea reply-text" rows="5"
-          data-confirm-tpl="${escHtml(confirmTpl)}"
-          data-cancel-tpl="${escHtml(cancelTpl)}"
-          data-reply-tpl="${escHtml(replyTpl)}"
-        >${escHtml(replyTpl)}</textarea>
-        <p class="form-status reply-status" style="display:none"></p>
-        <div class="btn-row">
-          <button class="btn btn-primary btn-sm req-tpl-btn" data-action="confirm" data-id="${escHtml(req.id)}">✅ Bestätigen</button>
-          <button class="btn btn-danger btn-sm req-tpl-btn" data-action="cancel" data-id="${escHtml(req.id)}">❌ Ablehnen</button>
-          <button class="btn btn-outline btn-sm reply-send-btn" data-id="${escHtml(req.id)}" ${dis} style="margin-left:auto">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-            Senden
+const SIGNATURE = '\n\nMit freundlichen Grüßen\nIhr Team vom Hiasen Hof am Thiersee';
+const replyTemplate = (r, mode, pitchText) => {
+  if (mode === 'confirm') return `wir freuen uns, Ihre Buchung bestätigen zu können.\n\nZeitraum: ${fmtDate(r.arrival)} – ${fmtDate(r.departure)}\nStellplatz: ${pitchText}\nVoraussichtlicher Preis: ${eur(r.calculatedTotal)} (inkl. Kurtaxe)\n\nBei Fragen stehen wir Ihnen gerne zur Verfügung.${SIGNATURE}`;
+  if (mode === 'cancel') return r.status === 'confirmed'
+    ? `hiermit bestätigen wir die Stornierung Ihrer Buchung vom ${fmtDate(r.arrival)} bis ${fmtDate(r.departure)}.${SIGNATURE}`
+    : `vielen Dank für Ihre Anfrage.\n\nLeider ist im gewünschten Zeitraum kein passender Stellplatz mehr frei.\n\nWir hoffen, Sie zu einem anderen Zeitpunkt bei uns begrüßen zu dürfen.${SIGNATURE}`;
+  return `vielen Dank für Ihre ${r.type === 'contact' ? 'Nachricht' : 'Anfrage'}.\n\n${SIGNATURE}`;
+};
+
+const pitchOptions = (zone, selectedNumber) => state.pitches
+  .filter((p) => p.zone === zone)
+  .map((p) => `<option value="${p.number}" ${p.number === Number(selectedNumber) ? 'selected' : ''}>${p.number}</option>`).join('');
+const zoneOptions = (selected) => [...new Map(state.pitches.map((p) => [p.zone, p.zoneLabel || p.zone]))]
+  .map(([z, l]) => `<option value="${escHtml(z)}" ${z === selected ? 'selected' : ''}>${escHtml(l)}</option>`).join('');
+const zoneKey = (value) => {
+  const n = String(value || '').trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, '');
+  if (n.startsWith('wiese1')) return 'wiese1';
+  if (n.startsWith('wiese2')) return 'wiese2';
+  if (n.startsWith('wiese3')) return 'wiese3';
+  if (n.startsWith('see')) return 'see';
+  return n;
+};
+
+on('request-reply', (el) => {
+  const r = state.requests.find((x) => x.id === el.dataset.id);
+  const card = document.getElementById(`req-${r.id}`);
+  const box = card.querySelector('.req-reply');
+  const mode = el.dataset.mode;
+  if (!box.classList.contains('hidden') && box.dataset.mode === mode) { box.classList.add('hidden'); return; }
+  box.dataset.mode = mode;
+  const zone = zoneKey(r.preferredPitchZone) || state.pitches[0]?.zone;
+  const number = r.preferredPitchNumber || '';
+  const title = { confirm: 'Buchung bestätigen', cancel: r.status === 'confirmed' ? 'Buchung stornieren' : 'Anfrage absagen', reply: 'Antworten' }[mode];
+  box.innerHTML = `
+    <p class="reply-title">${title}</p>
+    ${mode === 'confirm' ? `
+      <div class="form-row">
+        <div class="form-group"><label>Zone</label><select class="select reply-zone">${zoneOptions(zone)}</select></div>
+        <div class="form-group"><label>Platz</label><select class="select reply-number"><option value="">–</option>${pitchOptions(zone, number)}</select></div>
+      </div>` : ''}
+    <textarea class="textarea reply-text" rows="7"></textarea>
+    ${mode !== 'reply' ? `<label class="check-row"><input type="checkbox" class="reply-send" ${r.email && state.mailConfigured ? 'checked' : ''} ${!r.email ? 'disabled' : ''}/> E-Mail an Gast senden</label>` : ''}
+    <p class="form-status reply-status" style="display:none"></p>
+    <div class="btn-row">
+      <button class="btn btn-outline btn-sm" data-action="reply-close">Abbrechen</button>
+      <button class="btn ${mode === 'cancel' ? 'btn-danger' : 'btn-primary'} btn-sm" style="margin-left:auto" data-action="reply-send" data-id="${escHtml(r.id)}">${mode === 'confirm' ? 'Bestätigen' : mode === 'cancel' ? 'Absagen' : 'Senden'}</button>
+    </div>`;
+  const textarea = box.querySelector('.reply-text');
+  const pitchText = () => {
+    if (mode !== 'confirm') return '';
+    const z = box.querySelector('.reply-zone').value;
+    const n = box.querySelector('.reply-number').value;
+    const label = state.pitches.find((p) => p.zone === z)?.zoneLabel || z;
+    return n ? `${label} ${n}` : '–';
+  };
+  textarea.value = replyTemplate(r, mode, pitchText());
+  box.querySelector('.reply-zone')?.addEventListener('change', (e) => {
+    box.querySelector('.reply-number').innerHTML = `<option value="">–</option>${pitchOptions(e.target.value)}`;
+    textarea.value = replyTemplate(r, mode, pitchText());
+  });
+  box.querySelector('.reply-number')?.addEventListener('change', () => { textarea.value = replyTemplate(r, mode, pitchText()); });
+  box.classList.remove('hidden');
+  textarea.focus();
+});
+on('reply-close', (el) => el.closest('.req-reply').classList.add('hidden'));
+
+on('reply-send', async (el) => {
+  const box = el.closest('.req-reply');
+  const mode = box.dataset.mode;
+  const id = el.dataset.id;
+  const sendBox = box.querySelector('.reply-send');
+  const sendMail = mode === 'reply' ? true : Boolean(sendBox?.checked);
+  const payload = {
+    action: mode === 'reply' ? 'reply' : mode,
+    message: box.querySelector('.reply-text').value.trim(),
+    sendMail,
+    pitchZone: box.querySelector('.reply-zone')?.value,
+    pitchNumber: Number(box.querySelector('.reply-number')?.value || 0),
+  };
+  const statusEl = box.querySelector('.reply-status');
+  if (mode === 'confirm' && !payload.pitchNumber) { statusEl.style.display = 'block'; statusEl.className = 'form-status error reply-status'; statusEl.textContent = 'Bitte einen Stellplatz wählen.'; return; }
+  el.disabled = true;
+  try {
+    await withConflictOverride((force) => api(`/api/app/requests/${id}/reply`, { method: 'POST', body: JSON.stringify({ ...payload, force }) }));
+    afterChange(mode === 'confirm' ? 'Buchung bestätigt' : mode === 'cancel' ? 'Abgesagt' : 'Nachricht gesendet');
+  } catch (err) {
+    statusEl.style.display = 'block';
+    statusEl.className = 'form-status error reply-status';
+    statusEl.textContent = err.message;
+    el.disabled = false;
+  }
+});
+
+on('request-done', async (el) => {
+  try {
+    await api(`/api/app/requests/${el.dataset.id}/status`, { method: 'PATCH', body: JSON.stringify({ status: 'done' }) });
+    afterChange('Erledigt');
+  } catch (err) { showToast(err.message, 'error'); }
+});
+
+on('request-delete', async (el) => {
+  if (!confirm('Anfrage endgültig löschen? Das kann nicht rückgängig gemacht werden.')) return;
+  try {
+    await api(`/api/app/requests/${el.dataset.id}`, { method: 'DELETE' });
+    closeDetail();
+    afterChange('Anfrage gelöscht');
+  } catch (err) { showToast(err.message, 'error'); }
+});
+
+on('open-request', (el) => {
+  const r = state.requests.find((x) => x.id === el.dataset.id);
+  if (!r) return;
+  state.requestFilter = REQUEST_FILTERS.find((f) => f.key !== 'all' && f.test(r))?.key || 'all';
+  closeDetail();
+  switchTab('requests').then(() => document.getElementById(`req-${r.id}`)?.scrollIntoView({ block: 'center' }));
+});
+
+on('checkin-request', (el) => {
+  const r = state.requests.find((x) => x.id === el.dataset.id);
+  if (r) openGuestForm({ mode: 'checkin', request: r });
+});
+
+// ─── TAB: GÄSTE ───────────────────────────────────────────────────────────────
+
+const renderGuestsTab = () => {
+  const panel = document.getElementById('tab-guests');
+  const q = state.guestSearch.trim().toLowerCase();
+  const match = (g) => !q || `${g.name} ${g.email} ${g.phone} ${pitchLabel(g)} ${g.city}`.toLowerCase().includes(q);
+  const view = state.guestView;
+  let body = '';
+  if (view === 'present') {
+    const list = state.guests.filter(match).sort((a, b) => a.name.localeCompare(b.name, 'de'));
+    body = list.length ? `<div class="list">${list.map(renderGuestRow).join('')}</div>` : emptyState(q ? 'Keine Treffer.' : 'Keine Gäste eingecheckt.');
+  } else if (view === 'history') {
+    if (!state.history) { loadHistory(); body = '<p class="muted-line">Lade…</p>'; } else {
+      const list = state.history.filter(match);
+      body = list.length ? `<div class="list">${list.map((g) => `
+        <div class="row-card">
+          <button class="row-main" data-action="open-guest" data-id="${escHtml(g.id)}" data-history="1">
+            <span class="row-title">${escHtml(g.name)} ${paidChip(g)}</span>
+            <span class="row-sub">${escHtml(pitchLabel(g))} · ${fmtDate(g.arrival)} – ${fmtDate(g.departure)}</span>
           </button>
-        </div>
-      </div>
+        </div>`).join('')}</div>` : emptyState('Keine abgereisten Gäste.');
+    }
+  } else {
+    body = renderTaxReport();
+  }
+  panel.innerHTML = `
+    <div class="filter-tabs">
+      <button class="filter-tab ${view === 'present' ? 'is-active' : ''}" data-action="guest-view" data-view="present">Eingecheckt (${state.guests.length})</button>
+      <button class="filter-tab ${view === 'history' ? 'is-active' : ''}" data-action="guest-view" data-view="history">Abgereist</button>
+      <button class="filter-tab ${view === 'tax' ? 'is-active' : ''}" data-action="guest-view" data-view="tax">Ortstaxe</button>
     </div>
+    ${view !== 'tax' ? `<div class="search-wrap"><input class="input search-input" type="search" id="guest-search" placeholder="Name, Platz, Ort suchen…" value="${escHtml(state.guestSearch)}" autocomplete="off" /></div>` : ''}
+    <div id="guest-list-body">${body}</div>
+  `;
+  panel.querySelector('#guest-search')?.addEventListener('input', (e) => {
+    state.guestSearch = e.target.value;
+    const pos = e.target.selectionStart;
+    renderGuestsTab();
+    const input = document.getElementById('guest-search');
+    input.focus();
+    try { input.setSelectionRange(pos, pos); } catch {}
+  });
+  panel.querySelector('#tax-month')?.addEventListener('change', (e) => { state.taxMonth = e.target.value; state.taxReport = null; renderGuestsTab(); });
+};
+on('guest-view', (el) => { state.guestView = el.dataset.view; renderGuestsTab(); });
+
+const loadHistory = async () => {
+  try {
+    state.history = (await api('/api/app/guests/history')).guests || [];
+  } catch (err) { state.history = []; showToast(err.message, 'error'); }
+  if (state.activeTab === 'guests') renderGuestsTab();
+};
+
+// ─── Ortstaxe ─────────────────────────────────────────────────────────────────
+
+const renderTaxReport = () => {
+  const month = state.taxMonth;
+  if (!state.taxReport || state.taxReport.month !== month) {
+    api(`/api/app/reports/tourist-tax?month=${month}`)
+      .then((data) => { state.taxReport = data; if (state.activeTab === 'guests') renderGuestsTab(); })
+      .catch((err) => showToast(err.message, 'error'));
+    return `<div class="tax-head"><input class="input" type="month" id="tax-month" value="${month}" /></div><p class="muted-line">Lade…</p>`;
+  }
+  const r = state.taxReport;
+  const missing = r.rows.filter((x) => x.missingMeldedaten).length;
+  return `
+    <div class="tax-head">
+      <input class="input" type="month" id="tax-month" value="${month}" />
+      <button class="btn btn-outline btn-sm" data-action="tax-csv">CSV</button>
+      <button class="btn btn-outline btn-sm" data-action="tax-print">Drucken</button>
+    </div>
+    <div class="stat-row stat-row-3">
+      <div class="stat-card"><span class="stat-value">${r.totals.guests}</span><span class="stat-label">Gäste</span></div>
+      <div class="stat-card"><span class="stat-value">${r.totals.personNights}</span><span class="stat-label">abgabepfl. Nächtigungen</span></div>
+      <div class="stat-card"><span class="stat-value stat-value-sm">${eur(r.totals.amount)}</span><span class="stat-label">à ${eur(r.rate)}</span></div>
+    </div>
+    <p class="form-hint">Abzuführen an den Tourismusverband bis Ende des Folgemonats. Befreit: Personen bis Ende des Jahres, in dem sie 15 werden (nur mit Geburtsdatum im Gästeblatt).</p>
+    ${missing ? `<p class="config-warning">⚠️ ${missing} Gäste ohne vollständiges Gästeblatt – Geburtsdatum/Staatsangehörigkeit/Adresse fehlen.</p>` : ''}
+    ${r.rows.length ? `<div class="list">${r.rows.map((x) => `
+      <div class="row-card">
+        <button class="row-main" data-action="open-guest" data-id="${escHtml(x.id)}" data-history="${x.status === 'checkedOut' ? 1 : ''}">
+          <span class="row-title">${escHtml(x.name)} ${x.missingMeldedaten ? '<span class="chip chip-warn">Gästeblatt unvollständig</span>' : ''}</span>
+          <span class="row-sub">${escHtml(x.stellplatz)} · ${fmtShort(x.arrival)}–${fmtShort(x.departure)} · ${x.nights} N × ${x.persons} P = ${x.personNights}</span>
+        </button>
+        <span class="row-date">${eur(x.amount)}</span>
+      </div>`).join('')}</div>` : emptyState('Keine Nächtigungen in diesem Monat.')}
   `;
 };
 
-const bindRequestEvents = () => {
-  // Filter-Tabs
-  document.querySelectorAll('.filter-tab').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.requestFilter = btn.dataset.filter;
-      renderRequestsTab();
-    });
+on('tax-csv', () => {
+  const r = state.taxReport;
+  const csvCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [['Name', 'Stellplatz', 'Anreise', 'Abreise', 'Staatsangehörigkeit', 'Herkunftsland', 'Nächte im Monat', 'Abgabepfl. Personen', 'Nächtigungen', 'Betrag']]
+    .concat(r.rows.map((x) => [x.name, x.stellplatz, fmtDate(x.arrival), fmtDate(x.departure), x.nationality, x.country, x.nights, x.persons, x.personNights, x.amount.toFixed(2).replace('.', ',')]))
+    .concat([['Summe', '', '', '', '', '', '', '', r.totals.personNights, r.totals.amount.toFixed(2).replace('.', ',')]]);
+  const blob = new Blob(['﻿' + lines.map((l) => l.map(csvCell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `ortstaxe-${r.month}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+});
+
+on('tax-print', () => {
+  const r = state.taxReport;
+  printDoc(`Ortstaxe ${r.month}`, `
+    <h1>Aufenthaltsabgabe ${escHtml(r.month)}</h1>
+    <p class="sub">${escHtml(state.settings.receiptHeader || 'Hiasen Hof am Thiersee').split('\n')[0]} · Satz ${eur(r.rate)} je Nächtigung</p>
+    <table class="grid"><tr><th>Name</th><th>Platz</th><th>Zeitraum</th><th>Nat.</th><th>N</th><th>P</th><th>Nächt.</th><th>Betrag</th></tr>
+    ${r.rows.map((x) => `<tr><td>${escHtml(x.name)}</td><td>${escHtml(x.stellplatz)}</td><td>${fmtDate(x.arrival)}–${fmtDate(x.departure)}</td><td>${escHtml(x.nationality || '')}</td><td>${x.nights}</td><td>${x.persons}</td><td>${x.personNights}</td><td>${eur(x.amount)}</td></tr>`).join('')}
+    <tr class="sum"><td colspan="6">Summe</td><td>${r.totals.personNights}</td><td>${eur(r.totals.amount)}</td></tr></table>`);
+});
+
+// ─── Gast-Details ─────────────────────────────────────────────────────────────
+
+const findGuest = (id) => state.guests.find((g) => g.id === id) || (state.history || []).find((g) => g.id === id);
+
+const closeDetail = () => document.getElementById('detail-overlay').classList.add('hidden');
+
+const meldeComplete = (g) => Boolean(g.birthDate && g.nationality && g.street && g.city);
+
+const openGuestDetail = (g) => {
+  const calc = Pricing.calculate({ ...g, zone: g.stellplatzZone, prices: state.prices });
+  const checkedOut = g.status === 'checkedOut';
+  document.getElementById('detail-title').textContent = g.name;
+  const rows = [
+    ['Stellplatz', pitchLabel(g)],
+    ['Zeitraum', `${fmtDate(g.arrival)} – ${fmtDate(g.departure)} (${nightsLabel(calc.nights)})`],
+    ['Personen', `${paxLabel(g)}${g.childrenAge ? ` (Alter ${g.childrenAge})` : ''}`],
+    ['Fahrzeug', g.pitchTypes],
+    ['E-Mail', g.email],
+    ['Telefon', g.phone],
+    ['Adresse', [g.street, [g.zip, g.city].filter(Boolean).join(' '), g.country].filter(Boolean).join(', ')],
+    ['Eingecheckt', g.checkedInAt],
+    ['Ausgecheckt', g.checkedOutAt ? new Date(g.checkedOutAt).toLocaleString('de-AT') : ''],
+    ['Notiz', g.notes],
+  ].filter(([, v]) => v);
+  document.getElementById('detail-body').innerHTML = `
+    <dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${escHtml(v)}</dd>`).join('')}</dl>
+    ${!meldeComplete(g) ? '<p class="config-warning">Gästeblatt unvollständig (Geburtsdatum, Staatsangehörigkeit, Adresse).</p>' : ''}
+    <div class="price-box">
+      ${calc.lines.map((l) => `<div class="price-line"><span>${escHtml(l.label)}</span><span>${eur(l.amount)}</span></div>`).join('')}
+      ${g.price !== null && g.price !== undefined ? `<div class="price-line muted"><span>Berechnet</span><span>${eur(calc.total)}</span></div>` : ''}
+      <div class="price-line price-total"><span>${g.price !== null && g.price !== undefined ? 'Vereinbarter Preis' : 'Gesamt'}</span><span>${eur(guestPrice(g))}</span></div>
+      <div class="price-line"><span>Status</span><span>${g.paid ? `bezahlt${g.paymentMethod ? ` (${escHtml(g.paymentMethod)})` : ''}` : '<b class="text-red">offen</b>'}</span></div>
+    </div>
+    <div class="btn-grid">
+      <button class="btn btn-outline" data-action="edit-guest" data-id="${escHtml(g.id)}">Bearbeiten</button>
+      <button class="btn btn-outline" data-action="${g.paid ? 'mark-unpaid' : 'mark-paid'}" data-id="${escHtml(g.id)}">${g.paid ? 'Als offen markieren' : 'Bezahlt'}</button>
+      <button class="btn btn-outline" data-action="print-melde" data-id="${escHtml(g.id)}">🖨 Gästeblatt</button>
+      <button class="btn btn-outline" data-action="print-receipt" data-id="${escHtml(g.id)}">🖨 Beleg</button>
+      ${!checkedOut ? `<button class="btn btn-primary btn-span" data-action="checkout" data-id="${escHtml(g.id)}">Auschecken</button>` : ''}
+    </div>
+    <button class="btn btn-ghost btn-sm req-delete" style="margin-top:0.75rem" data-action="guest-delete" data-id="${escHtml(g.id)}">Gast endgültig löschen (Fehleingabe)</button>
+  `;
+  document.getElementById('detail-overlay').classList.remove('hidden');
+};
+
+on('open-guest', (el) => {
+  const g = findGuest(el.dataset.id);
+  if (g) openGuestDetail(g);
+  else if (el.dataset.history) { loadHistory().then(() => { const h = findGuest(el.dataset.id); if (h) openGuestDetail(h); }); }
+});
+
+const patchGuest = async (id, body) => api(`/api/app/guests/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
+
+on('mark-paid', async (el) => {
+  const g = findGuest(el.dataset.id);
+  const method = prompt(`${g.name}: ${eur(guestPrice(g))} bezahlt.\nZahlart (Bar / Karte / Überweisung):`, g.paymentMethod || 'Bar');
+  if (method === null) return;
+  try {
+    await patchGuest(g.id, { paid: true, paymentMethod: method.trim() });
+    closeDetail();
+    afterChange('Als bezahlt markiert');
+  } catch (err) { showToast(err.message, 'error'); }
+});
+on('mark-unpaid', async (el) => {
+  try { await patchGuest(el.dataset.id, { paid: false }); closeDetail(); afterChange('Als offen markiert'); } catch (err) { showToast(err.message, 'error'); }
+});
+
+on('checkout', async (el) => {
+  const g = findGuest(el.dataset.id);
+  if (!g) return;
+  const warn = !g.paid ? `\n\nAchtung: ${eur(guestPrice(g))} noch offen!` : '';
+  if (!confirm(`${g.name} auschecken?${warn}`)) return;
+  try {
+    await api(`/api/app/guests/${g.id}/checkout`, { method: 'POST' });
+    closeDetail();
+    afterChange(`${g.name} ausgecheckt`);
+  } catch (err) { showToast(err.message, 'error'); }
+});
+
+on('guest-delete', async (el) => {
+  const g = findGuest(el.dataset.id);
+  if (!confirm(`${g.name} endgültig löschen?\n\nNur für Fehleingaben – abgereiste Gäste bitte auschecken (bleiben im Gästeverzeichnis).`)) return;
+  try {
+    await api(`/api/app/guests/${g.id}`, { method: 'DELETE' });
+    closeDetail();
+    afterChange('Gast gelöscht');
+  } catch (err) { showToast(err.message, 'error'); }
+});
+
+on('edit-guest', (el) => {
+  const g = findGuest(el.dataset.id);
+  closeDetail();
+  openGuestForm({ mode: 'edit', guest: g });
+});
+
+// ─── Drucken: Gästeblatt, Beleg ───────────────────────────────────────────────
+
+const printDoc = (title, body) => {
+  const html = `<!DOCTYPE html><html lang="de"><head><meta charset="UTF-8"><title>${escHtml(title)}</title>
+<style>
+  body{font-family:Arial,sans-serif;padding:1.5cm;color:#000;font-size:11pt}
+  h1{font-size:18pt;margin:0 0 4px} .sub{color:#555;margin:0 0 0.8cm;white-space:pre-line}
+  table{width:100%;border-collapse:collapse;margin-bottom:0.6cm}
+  td,th{padding:5px 8px;border-bottom:1px solid #ccc;vertical-align:top;text-align:left}
+  table.kv td:first-child{font-weight:bold;width:38%;color:#333}
+  table.grid th{background:#eee} tr.sum td{font-weight:bold;border-top:2px solid #000}
+  .num{text-align:right} h2{font-size:12pt;margin:0.6cm 0 0.2cm}
+  .sig{margin-top:1.8cm;display:flex;gap:2cm} .sig div{flex:1;border-top:1px solid #000;padding-top:4px;font-size:9pt;color:#555}
+  .foot{margin-top:1cm;font-size:9pt;color:#666;white-space:pre-line}
+  @media print{body{padding:0.8cm}}
+</style></head><body>${body}
+<script>window.addEventListener('load',()=>setTimeout(()=>window.print(),200));<\/script></body></html>`;
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+  const w = window.open(url, '_blank');
+  if (!w) showToast('Popup blockiert – bitte Popups für diese Seite erlauben', 'error');
+  setTimeout(() => URL.revokeObjectURL(url), 300000);
+};
+
+const header = () => escHtml(state.settings.receiptHeader || 'Hiasen Hof am Thiersee');
+const GENDER = { m: 'männlich', w: 'weiblich', d: 'divers' };
+
+on('print-melde', (el) => {
+  const g = findGuest(el.dataset.id);
+  const kv = (rows) => `<table class="kv">${rows.map(([k, v]) => `<tr><td>${k}</td><td>${escHtml(v || '')}</td></tr>`).join('')}</table>`;
+  printDoc(`Gästeblatt – ${g.name}`, `
+    <h1>Gästeblatt</h1><p class="sub">${header()}</p>
+    ${kv([
+      ['Familienname, Vorname', g.name], ['Geburtsdatum', fmtDate(g.birthDate)], ['Geschlecht', GENDER[g.gender] || g.gender],
+      ['Staatsangehörigkeit', g.nationality], ['Herkunftsland', g.country],
+      ['Wohnadresse', [g.street, [g.zip, g.city].filter(Boolean).join(' ')].filter(Boolean).join(', ')],
+      ['Ankunft', fmtDate(g.arrival)], ['Abreise', fmtDate(g.departure)], ['Stellplatz', pitchLabel(g)],
+    ])}
+    <h2>Reisedokument (bei ausländischen Gästen)</h2>
+    ${kv([['Art', g.docType], ['Nummer', g.docNumber], ['Ausstellungsdatum', fmtDate(g.docIssueDate)], ['Ausstellende Behörde', g.docAuthority]])}
+    <h2>Mitreisende (Familienverbund)</h2>
+    <table class="grid"><tr><th>Name</th><th>Geburtsdatum</th></tr>
+      ${(g.companions || []).map((c) => `<tr><td>${escHtml(c.name)}</td><td>${fmtDate(c.birthDate)}</td></tr>`).join('') || '<tr><td colspan="2">–</td></tr>'}
+    </table>
+    <div class="sig"><div>Datum</div><div>Unterschrift Gast – die Angaben sind richtig</div></div>
+  `);
+});
+
+on('print-receipt', (el) => {
+  const g = findGuest(el.dataset.id);
+  const calc = Pricing.calculate({ ...g, zone: g.stellplatzZone, prices: state.prices });
+  const manual = g.price !== null && g.price !== undefined && Number(g.price) !== calc.total;
+  const nr = `${(g.arrival || '').replace(/-/g, '')}-${String(g.id).slice(0, 6).toUpperCase()}`;
+  printDoc(`Beleg ${nr}`, `
+    <h1>Beleg</h1><p class="sub">${header()}</p>
+    <table class="kv">
+      <tr><td>Beleg-Nr.</td><td>${nr}</td></tr><tr><td>Datum</td><td>${new Date().toLocaleDateString('de-AT')}</td></tr>
+      <tr><td>Gast</td><td>${escHtml(g.name)}${g.street ? `<br>${escHtml(g.street)}, ${escHtml([g.zip, g.city].filter(Boolean).join(' '))}` : ''}</td></tr>
+      <tr><td>Aufenthalt</td><td>${fmtDate(g.arrival)} – ${fmtDate(g.departure)} · ${escHtml(pitchLabel(g))}</td></tr>
+    </table>
+    <table class="grid"><tr><th>Leistung</th><th class="num">Betrag</th></tr>
+      ${calc.lines.map((l) => `<tr><td>${escHtml(l.label)}</td><td class="num">${eur(l.amount)}</td></tr>`).join('')}
+      ${manual ? `<tr><td>Anpassung (vereinbarter Preis)</td><td class="num">${eur(guestPrice(g) - calc.total)}</td></tr>` : ''}
+      <tr class="sum"><td>Gesamt</td><td class="num">${eur(guestPrice(g))}</td></tr>
+    </table>
+    <p>${g.paid ? `Betrag dankend erhalten${g.paymentMethod ? ` (${escHtml(g.paymentMethod)})` : ''}${g.paidAt ? ` am ${new Date(g.paidAt).toLocaleDateString('de-AT')}` : ''}.` : '<b>Offen.</b>'}</p>
+    <p class="foot">${escHtml(state.settings.receiptFooter || '')}</p>
+  `);
+});
+
+// ─── Formular: Gast anlegen / einchecken / bearbeiten / reservieren ──────────
+
+const form = () => document.getElementById('modal-guest-form');
+let formMode = 'new';
+
+const fillNumberSelect = (zone, selected) => {
+  document.getElementById('mg-number').innerHTML = `<option value="">–</option>${pitchOptions(zone, selected)}`;
+};
+
+const renderPitchTypeChips = (selected = []) => {
+  const options = (state.prices || []).filter((p) => p.bookingOption);
+  const set = new Set(selected);
+  // Unbekannte, frei eingegebene Werte erhalten
+  const extra = selected.filter((s) => !options.some((p) => (p.selectionValue || p.label) === s));
+  document.getElementById('mg-pitch-types').innerHTML = options
+    .map((p) => { const v = p.selectionValue || p.label; return `<button type="button" class="chip ${set.has(v) ? 'is-on' : ''}" data-action="toggle-chip" data-value="${escHtml(v)}">${escHtml(p.label)}</button>`; })
+    .concat(extra.map((v) => `<button type="button" class="chip is-on" data-action="toggle-chip" data-value="${escHtml(v)}">${escHtml(v)}</button>`))
+    .join('');
+};
+on('toggle-chip', (el) => { el.classList.toggle('is-on'); updateFormPrice(); });
+const selectedPitchTypes = () => [...document.querySelectorAll('#mg-pitch-types .chip.is-on')].map((c) => c.dataset.value);
+
+const companionsToText = (list) => (list || []).map((c) => `${c.name}${c.birthDate ? `; ${fmtDate(c.birthDate)}` : ''}`).join('\n');
+const textToCompanions = (text) => String(text || '').split('\n').map((line) => {
+  const [name, birth] = line.split(/[;,]/).map((s) => s.trim());
+  return { name, birthDate: parseDeDate(birth) };
+}).filter((c) => c.name);
+
+const setPaid = (on) => {
+  const t = document.getElementById('mg-paid-toggle');
+  t.classList.toggle('is-on', on);
+  t.setAttribute('aria-pressed', String(on));
+  document.getElementById('mg-paid-input').value = String(on);
+};
+
+const updateSubmitLabel = () => {
+  const btn = document.getElementById('modal-submit');
+  const title = document.getElementById('modal-title');
+  if (formMode === 'edit') { btn.textContent = 'Speichern'; title.textContent = 'Gast bearbeiten'; return; }
+  const future = form().arrival.value > today();
+  btn.textContent = future ? 'Reservieren' : 'Einchecken';
+  title.textContent = future ? 'Reservierung anlegen' : formMode === 'checkin' ? 'Gast einchecken' : 'Gast anlegen';
+};
+
+const updateFormPrice = () => {
+  const f = form();
+  const calc = Pricing.calculate({
+    arrival: f.arrival.value, departure: f.departure.value,
+    adults: Number(f.adults.value) || 0, children: Number(f.children.value) || 0, childrenAge: f.childrenAge.value,
+    pitchTypes: selectedPitchTypes(), zone: f.stellplatz.value, prices: state.prices,
   });
+  const box = document.getElementById('mg-price-calc');
+  box.innerHTML = calc.nights
+    ? `${calc.lines.map((l) => `<div class="price-line"><span>${escHtml(l.label)}</span><span>${eur(l.amount)}</span></div>`).join('')}
+       <div class="price-line price-total"><span>Berechnet (${nightsLabel(calc.nights)})</span><span>${eur(calc.total)}</span></div>`
+    : '<p class="muted-line">Preis erscheint nach An-/Abreise.</p>';
+  updateSubmitLabel();
+};
 
-  // Antwort-Bereich togglen
-  document.querySelectorAll('.req-reply-toggle').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const id = btn.dataset.id;
-      const replyEl = document.querySelector(`.req-reply[data-id="${id}"]`);
-      const isOpen = !replyEl.classList.contains('hidden');
-      document.querySelectorAll('.req-reply').forEach(el => el.classList.add('hidden'));
-      document.querySelectorAll('.req-reply-toggle').forEach(b => b.textContent = 'Antworten');
-      if (!isOpen) {
-        replyEl.classList.remove('hidden');
-        btn.textContent = 'Schließen';
-        const textarea = replyEl.querySelector('.reply-text');
-        if (textarea) textarea.value = textarea.dataset.replyTpl;
-      }
-    });
+const openGuestForm = ({ mode = 'new', guest = null, request = null, zone = '', number = '', arrival = '' } = {}) => {
+  formMode = mode;
+  const f = form();
+  f.reset();
+  document.getElementById('modal-status').style.display = 'none';
+  document.getElementById('modal-booking-id').value = request?.id || '';
+  document.getElementById('modal-guest-id').value = guest?.id || '';
+  const src = guest || request || {};
+  const z = guest?.stellplatzZone || zoneKey(request?.preferredPitchZone) || zone || state.pitches[0]?.zone || '';
+  document.getElementById('mg-zone').innerHTML = zoneOptions(z);
+  fillNumberSelect(z, guest?.stellplatznummer || request?.preferredPitchNumber || number);
+  f.name.value = src.name || '';
+  f.email.value = src.email || '';
+  f.phone.value = src.phone || '';
+  f.arrival.value = guest?.arrival || (request ? (request.arrival < today() ? today() : request.arrival) : arrival || today());
+  f.departure.value = src.departure || '';
+  f.adults.value = src.adults ?? 2;
+  f.children.value = src.children ?? 0;
+  f.childrenAge.value = src.childrenAge || '';
+  renderPitchTypeChips(Array.isArray(src.pitchTypes) ? src.pitchTypes : String(src.pitchTypes || '').split(',').map((s) => s.trim()).filter(Boolean));
+  // Meldedaten: aus Gast bzw. Adresse aus der Buchungsanfrage
+  f.birthDate.value = guest?.birthDate || '';
+  f.gender.value = guest?.gender || '';
+  f.nationality.value = guest?.nationality || '';
+  f.country.value = src.country || '';
+  f.street.value = src.street || '';
+  f.zip.value = guest?.zip || '';
+  f.city.value = src.city || '';
+  f.docType.value = guest?.docType || '';
+  f.docNumber.value = guest?.docNumber || '';
+  f.docIssueDate.value = guest?.docIssueDate || '';
+  f.docAuthority.value = guest?.docAuthority || '';
+  document.getElementById('mg-companions').value = companionsToText(guest?.companions);
+  document.getElementById('mg-melde').open = mode === 'checkin' || (mode === 'edit' && !meldeComplete(guest));
+  document.getElementById('mg-melde-hint').textContent = guest && meldeComplete(guest) ? '✓' : '';
+  f.price.value = guest?.price ?? '';
+  f.paymentMethod.value = guest?.paymentMethod || '';
+  setPaid(Boolean(guest?.paid));
+  f.notes.value = src.notes || '';
+  updateFormPrice();
+  document.getElementById('modal-overlay').classList.remove('hidden');
+  f.name.focus();
+};
+
+on('new-guest', () => openGuestForm({ mode: 'new' }));
+
+const closeModal = () => document.getElementById('modal-overlay').classList.add('hidden');
+
+const bindModalEvents = () => {
+  document.getElementById('modal-close').addEventListener('click', closeModal);
+  document.getElementById('modal-cancel').addEventListener('click', closeModal);
+  document.getElementById('modal-overlay').addEventListener('click', (e) => { if (e.target.id === 'modal-overlay') closeModal(); });
+  document.getElementById('detail-close').addEventListener('click', closeDetail);
+  document.getElementById('detail-overlay').addEventListener('click', (e) => { if (e.target.id === 'detail-overlay') closeDetail(); });
+
+  document.getElementById('mg-zone').addEventListener('change', (e) => { fillNumberSelect(e.target.value); updateFormPrice(); });
+  ['mg-arrival', 'mg-departure', 'mg-adults', 'mg-children', 'mg-children-age'].forEach((id) => {
+    document.getElementById(id).addEventListener('input', updateFormPrice);
   });
-
-  // Löschen
-  document.querySelectorAll('.req-delete-btn').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      if (!confirm('Anfrage wirklich löschen?')) return;
-      const id = btn.dataset.id;
-      btn.disabled = true;
-      try {
-        await api(`/api/app/requests/${id}`, { method: 'DELETE' });
-        state.requests = state.requests.filter(r => r.id !== id);
-        updateRequestsBadge();
-        showToast('Anfrage gelöscht', 'success');
-        renderRequestsTab();
-        // Stellplätze aktualisieren (evtl. Reservierung weggefallen)
-        api(`/api/app/pitches?date=${state.selectedWeekDay || state.today || todayStr()}`)
-          .then(d => { state.pitches = d.pitches || []; if (state.activeTab === 'pitches') renderPitchesTab(); })
-          .catch(() => {});
-      } catch (err) {
-        showToast(err.message, 'error');
-        btn.disabled = false;
-      }
-    });
+  document.getElementById('mg-arrival').addEventListener('change', (e) => {
+    const dep = document.getElementById('mg-departure');
+    if (e.target.value && (!dep.value || dep.value <= e.target.value)) dep.value = addDays(e.target.value, 1);
+    updateFormPrice();
   });
+  document.getElementById('mg-paid-toggle').addEventListener('click', () => setPaid(document.getElementById('mg-paid-input').value !== 'true'));
 
-  // Bestätigen / Ablehnen → nur Vorlage laden
-  document.querySelectorAll('.req-tpl-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const action = btn.dataset.action;
-      const replyEl = btn.closest('.req-reply');
-      const textarea = replyEl.querySelector('.reply-text');
-      textarea.value = action === 'confirm' ? textarea.dataset.confirmTpl : textarea.dataset.cancelTpl;
-      replyEl.dataset.pendingAction = action;
-      replyEl.querySelectorAll('.req-tpl-btn').forEach(b => b.classList.remove('is-selected'));
-      btn.classList.add('is-selected');
-      textarea.focus();
-    });
-  });
+  form().addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const statusEl = document.getElementById('modal-status');
+    const submitBtn = document.getElementById('modal-submit');
+    const fd = new FormData(e.target);
+    const payload = Object.fromEntries(fd.entries());
+    payload.stellplatznummer = Number(payload.stellplatznummer || 0);
+    payload.adults = Number(payload.adults || 0);
+    payload.children = Number(payload.children || 0);
+    payload.pitchTypes = selectedPitchTypes().join(', ');
+    payload.paid = payload.paid === 'true';
+    payload.companions = textToCompanions(document.getElementById('mg-companions').value);
+    if (payload.price === '') payload.price = null;
 
-  // Senden → E-Mail abschicken
-  document.querySelectorAll('.reply-send-btn').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const id = btn.dataset.id;
-      const replyEl = btn.closest('.req-reply');
-      const action = replyEl.dataset.pendingAction || 'reply';
-      const textarea = replyEl.querySelector('.reply-text');
-      const statusEl = replyEl.querySelector('.reply-status');
-      const message = textarea?.value?.trim();
+    const guestId = document.getElementById('modal-guest-id').value;
+    const reserve = formMode !== 'edit' && payload.arrival > today();
+    let url = '/api/app/guests';
+    let method = 'POST';
+    if (formMode === 'edit') { url = `/api/app/guests/${guestId}`; method = 'PATCH'; delete payload.bookingId; }
+    else if (reserve) url = '/api/app/bookings';
 
-      if (!message) { showToast('Bitte eine Nachricht eingeben', 'error'); return; }
-
-      const req = state.requests.find(r => r.id === id);
-      if (!req) return;
-
-      btn.disabled = true;
-      statusEl.style.display = 'none';
-
-      try {
-        await withConflictOverride((force) => api(`/api/app/requests/${id}/reply`, {
-          method: 'POST',
-          body: JSON.stringify({ message, action, force }),
-        }));
-
-        if (action === 'confirm') { req.status = 'confirmed'; updateRequestsBadge(); }
-        if (action === 'cancel')  { req.status = 'cancelled'; updateRequestsBadge(); }
-
-        const toastMsg = action === 'confirm' ? 'Buchung bestätigt & E-Mail gesendet'
-          : action === 'cancel' ? 'Absage gesendet' : 'Nachricht gesendet';
-        showToast(toastMsg, 'success');
-        renderRequestsTab();
-      } catch (err) {
-        showToast(err.message, 'error');
-        statusEl.style.display = 'block';
-        statusEl.className = 'form-status error reply-status';
-        statusEl.textContent = err.message;
-        btn.disabled = false;
-      }
-    });
+    submitBtn.disabled = true;
+    statusEl.style.display = 'none';
+    try {
+      await withConflictOverride((force) => api(url, { method, body: JSON.stringify({ ...payload, force }) }));
+      closeModal();
+      afterChange(formMode === 'edit' ? 'Gespeichert' : reserve ? 'Reservierung angelegt' : `${payload.name} eingecheckt`);
+    } catch (err) {
+      statusEl.style.display = 'block';
+      statusEl.className = 'form-status error';
+      statusEl.textContent = err.message;
+    } finally {
+      submitBtn.disabled = false;
+    }
   });
 };
 
@@ -964,6 +1081,8 @@ const openSettingsModal = async () => {
   const s = state.settings || {};
   document.getElementById('set-sender-name').value = s.senderName || '';
   document.getElementById('set-cc').value           = s.cc || '';
+  document.getElementById('set-receipt-header').value = s.receiptHeader || '';
+  document.getElementById('set-receipt-footer').value = s.receiptFooter || '';
   document.getElementById('settings-status').style.display = 'none';
   document.getElementById('pw-status').style.display = 'none';
   document.getElementById('pw-form').reset();
@@ -1015,6 +1134,8 @@ const bindSettingsEvents = () => {
         body: JSON.stringify({
           senderName: document.getElementById('set-sender-name').value.trim(),
           cc:         document.getElementById('set-cc').value.trim(),
+          receiptHeader: document.getElementById('set-receipt-header').value.trim(),
+          receiptFooter: document.getElementById('set-receipt-footer').value.trim(),
         }),
       });
       state.settings = data.settings;
@@ -1086,191 +1207,6 @@ const bindSettingsEvents = () => {
   });
 };
 
-// ─── MODAL: GAST ANLEGEN / EINCHECKEN ────────────────────────────────────────
-
-const openGuestModal = (prefill = null) => {
-  const overlay = document.getElementById('modal-overlay');
-  const form = document.getElementById('modal-guest-form');
-  const title = document.getElementById('modal-title');
-  const submitBtn = document.getElementById('modal-submit');
-
-  form.reset();
-  populateZoneSelect();
-  document.getElementById('mg-paid-toggle').classList.remove('is-on');
-  document.getElementById('mg-paid-input').value = 'false';
-  document.getElementById('modal-status').style.display = 'none';
-  document.getElementById('modal-booking-id').value = '';
-
-  if (prefill) {
-    title.textContent = 'Gast einchecken';
-    submitBtn.textContent = 'Einchecken';
-    form.name.value = prefill.name || '';
-    form.email.value = prefill.email || '';
-    form.phone.value = prefill.phone || '';
-    form.arrival.value = prefill.arrival || state.today || todayStr();
-    form.departure.value = prefill.departure || '';
-    form.adults.value = prefill.adults || 1;
-    form.children.value = prefill.children || 0;
-    form.pitchTypes.value = Array.isArray(prefill.pitchTypes) ? prefill.pitchTypes.join(', ') : (prefill.pitchTypes || '');
-    document.getElementById('modal-booking-id').value = prefill.id || '';
-
-    // Stellplatz aus Wunsch vorbelegen ("Seeplätze", "Wiese 1" … → Zonen-Schlüssel)
-    if (prefill.preferredPitchZone) {
-      const zoneKey = normalizeZoneKey(prefill.preferredPitchZone);
-      const select = document.getElementById('mg-zone');
-      if (Array.from(select.options).some(opt => opt.value === zoneKey)) select.value = zoneKey;
-    }
-    if (prefill.preferredPitchNumber) {
-      document.getElementById('mg-number').value = prefill.preferredPitchNumber;
-    }
-  } else {
-    title.textContent = 'Gast anlegen';
-    submitBtn.textContent = 'Einchecken';
-    form.arrival.value = state.today || todayStr();
-  }
-
-  calcEstimatedPrice();
-  overlay.classList.remove('hidden');
-  form.querySelector('input[name="name"]').focus();
-};
-
-// Gleiche Normalisierung wie am Server (normalizePitchZone)
-const normalizeZoneKey = (value) => {
-  const n = String(value || '').trim().toLowerCase()
-    .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '');
-  if (n.startsWith('wiese1')) return 'wiese1';
-  if (n.startsWith('wiese2')) return 'wiese2';
-  if (n.startsWith('wiese3')) return 'wiese3';
-  if (n.startsWith('see')) return 'see';
-  return n;
-};
-
-// Zonen aus den echten Stellplätzen (Website-Admin) statt fest kodiert
-const populateZoneSelect = () => {
-  const select = document.getElementById('mg-zone');
-  const zones = new Map();
-  state.pitches.forEach(p => { if (!zones.has(p.zone)) zones.set(p.zone, p.zoneLabel || p.zone); });
-  if (zones.size === 0) return; // Fallback: Optionen aus index.html
-  select.innerHTML = '<option value="">Wählen…</option>' +
-    [...zones].map(([zone, label]) => `<option value="${escHtml(zone)}">${escHtml(label)}</option>`).join('');
-};
-
-const closeModal = () => {
-  document.getElementById('modal-overlay').classList.add('hidden');
-};
-
-// Preisschätzung mit den Preisen aus Firestore – gleiche Logik wie das
-// Buchungsformular der Website (Person + Kurtaxe, Kinder, Fahrzeuge, Seeplatz,
-// Kurzaufenthalt Hochsaison). Fallback auf Standardpreise der Website.
-const DEFAULT_PRICES = { adult: 7.5, touristTaxAdult: 3.5, child: 4.5, seeNight: 2, seeWeek: 10, oneNightHighSeason: 2 };
-const priceOf = (key) => {
-  const p = (state.prices || []).find(x => x.key === key);
-  return p ? Number(p.amount || 0) : (DEFAULT_PRICES[key] || 0);
-};
-const estimateTotal = ({ arrival, nights, adults, children, zone, pitchTypes }) => {
-  let total = adults * nights * (priceOf('adult') + priceOf('touristTaxAdult'));
-  total += children * nights * priceOf('child');
-  const selections = String(pitchTypes || '').split(',').map(s => s.trim()).filter(Boolean);
-  const options = [...new Set(selections)]
-    .map(sel => (state.prices || []).find(p => p.selectionValue === sel || p.label === sel || p.key === sel))
-    .filter(Boolean);
-  const hasWohnwagen = options.some(p => p.key === 'wohnwagen');
-  options.forEach(p => { if (!(p.key === 'pkw' && hasWohnwagen)) total += Number(p.amount || 0) * nights; });
-  if (zone === 'see') total += nights >= 7 ? priceOf('seeWeek') : nights * priceOf('seeNight');
-  const month = Number(String(arrival).slice(5, 7));
-  if (nights === 1 && (month === 7 || month === 8)) total += priceOf('oneNightHighSeason');
-  return total;
-};
-
-const calcEstimatedPrice = () => {
-  const arrival = document.getElementById('mg-arrival')?.value;
-  const departure = document.getElementById('mg-departure')?.value;
-  const adults = parseInt(document.getElementById('mg-adults')?.value) || 1;
-  const children = parseInt(document.getElementById('mg-children')?.value) || 0;
-  const el = document.getElementById('mg-price-calc');
-  if (!el) return;
-  if (!arrival || !departure) { el.style.display = 'none'; return; }
-  const nights = Math.round((new Date(`${departure}T00:00:00`) - new Date(`${arrival}T00:00:00`)) / 86400000);
-  if (nights <= 0) { el.style.display = 'none'; return; }
-  const total = estimateTotal({
-    arrival, nights, adults, children,
-    zone: document.getElementById('mg-zone')?.value,
-    pitchTypes: document.getElementById('mg-pitch-types')?.value,
-  });
-  el.textContent = `ca. € ${total.toFixed(2).replace('.', ',')}  ·  ${nights} ${nights !== 1 ? 'Nächte' : 'Nacht'}  ·  ${adults} Erw.${children > 0 ? ` + ${children} Kind${children !== 1 ? 'er' : ''}` : ''}`;
-  el.style.display = 'block';
-};
-
-const bindModalEvents = () => {
-  document.getElementById('modal-close').addEventListener('click', closeModal);
-  document.getElementById('modal-cancel').addEventListener('click', closeModal);
-  document.getElementById('modal-overlay').addEventListener('click', (e) => {
-    if (e.target === document.getElementById('modal-overlay')) closeModal();
-  });
-
-  // Preisrechner
-  ['mg-arrival', 'mg-departure', 'mg-adults', 'mg-children', 'mg-zone', 'mg-pitch-types'].forEach(id => {
-    document.getElementById(id)?.addEventListener('change', calcEstimatedPrice);
-    document.getElementById(id)?.addEventListener('input', calcEstimatedPrice);
-  });
-
-  // Bezahlt-Toggle im Modal
-  const paidToggle = document.getElementById('mg-paid-toggle');
-  paidToggle.addEventListener('click', () => {
-    const isOn = paidToggle.classList.toggle('is-on');
-    document.getElementById('mg-paid-input').value = String(isOn);
-    paidToggle.setAttribute('aria-pressed', String(isOn));
-  });
-
-  // Formular absenden
-  document.getElementById('modal-guest-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const statusEl = document.getElementById('modal-status');
-    const submitBtn = document.getElementById('modal-submit');
-    submitBtn.disabled = true;
-    statusEl.style.display = 'none';
-
-    const fd = new FormData(e.target);
-    const payload = {
-      name: fd.get('name'),
-      email: fd.get('email'),
-      phone: fd.get('phone'),
-      stellplatz: fd.get('stellplatz'),
-      stellplatznummer: Number(fd.get('stellplatznummer')),
-      arrival: fd.get('arrival'),
-      departure: fd.get('departure'),
-      adults: Number(fd.get('adults')),
-      children: Number(fd.get('children')),
-      pitchTypes: fd.get('pitchTypes'),
-      notes: fd.get('notes'),
-      paid: fd.get('paid') === 'true',
-      bookingId: fd.get('bookingId'),
-    };
-
-    try {
-      const data = await withConflictOverride((force) =>
-        api('/api/app/guests', { method: 'POST', body: JSON.stringify({ ...payload, force }) }));
-      state.guests.push(data.guest);
-      // Eingecheckte Buchung ist erledigt → verschwindet aus "Ankommend"
-      if (payload.bookingId) {
-        const req = state.requests.find(r => r.id === payload.bookingId);
-        if (req) req.status = 'done';
-      }
-      showToast(`${payload.name} eingecheckt`, 'success');
-      closeModal();
-      renderActiveTab();
-      updateRequestsBadge();
-      refreshAll().catch(() => {});
-    } catch (err) {
-      statusEl.style.display = 'block';
-      statusEl.className = 'form-status error';
-      statusEl.textContent = err.message;
-    } finally {
-      submitBtn.disabled = false;
-    }
-  });
-};
-
 // ─── INIT ─────────────────────────────────────────────────────────────────────
 
 const showApp = () => {
@@ -1283,8 +1219,20 @@ const showLogin = () => {
   document.getElementById('login-view').classList.remove('hidden');
 };
 
+const startApp = async () => {
+  setLoading(true);
+  try {
+    await loadBootstrap();
+    showApp();
+    renderActiveTab();
+    updateRequestsBadge();
+    requestAnimationFrame(updateNavIndicator);
+  } finally {
+    setLoading(false);
+  }
+};
+
 const boot = async () => {
-  // Statische Events einmalig binden
   document.getElementById('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const errorEl = document.getElementById('login-error');
@@ -1294,27 +1242,19 @@ const boot = async () => {
     btn.textContent = 'Anmelden…';
     try {
       await login(e.target.email.value, e.target.password.value);
-      setLoading(true);
-      await loadBootstrap();
-      setLoading(false);
-      showApp();
-      renderCampingTab();
-      updateRequestsBadge();
-      requestAnimationFrame(updateNavIndicator);
+      await startApp();
     } catch (err) {
       errorEl.textContent = err.message;
     } finally {
       btn.disabled = false;
       btn.textContent = 'Anmelden';
-      setLoading(false);
     }
   });
 
   bindSettingsEvents();
+  bindModalEvents();
 
-  document.querySelectorAll('.nav-btn').forEach(btn => {
-    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
-  });
+  document.querySelectorAll('.nav-btn').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
 
   document.getElementById('refresh-btn').addEventListener('click', async () => {
     const btn = document.getElementById('refresh-btn');
@@ -1334,28 +1274,20 @@ const boot = async () => {
   requestAnimationFrame(updateNavIndicator);
   window.addEventListener('resize', updateNavIndicator);
 
-  bindModalEvents();
+  // Daten aktuell halten, wenn die App wieder in den Vordergrund kommt
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && getToken() && !document.getElementById('app-view').classList.contains('hidden')) {
+      refreshAll().catch(() => {});
+    }
+  });
 
-  // Auto-Login: Token prüfen
   if (getToken()) {
-    setLoading(true);
     try {
-      const valid = await checkSession();
-      if (valid) {
-        await loadBootstrap();
-        showApp();
-        renderCampingTab();
-        updateRequestsBadge();
-        requestAnimationFrame(updateNavIndicator);
-      } else {
-        clearToken();
-        showLogin();
-      }
+      if (await checkSession()) await startApp();
+      else { clearToken(); showLogin(); }
     } catch {
       clearToken();
       showLogin();
-    } finally {
-      setLoading(false);
     }
   }
 };
