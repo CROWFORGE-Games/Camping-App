@@ -947,23 +947,27 @@ const fillNumberSelect = (zone, selected) => {
 
 const extraOptions = () => (state.prices || []).filter(Pricing.isBookingOption);
 const renderExtras = (extras = {}) => {
-  document.getElementById('mg-pitch-types').innerHTML = extraOptions().map((p) => `
-    <label class="qty-row">
+  document.getElementById('mg-pitch-types').innerHTML = extraOptions().map((raw) => {
+    const p = Pricing.normalizePrice(raw);
+    return p.when === 'check'
+      ? `<label class="qty-row"><span>${escHtml(p.label)}</span><input class="qty-input" type="checkbox" data-key="${escHtml(p.key)}"${extras[p.key] ? ' checked' : ''} /></label>`
+      : `<label class="qty-row">
       <span>${escHtml(p.label)}</span>
       <input class="input qty-input" type="number" min="0" max="20" inputmode="numeric" data-key="${escHtml(p.key)}" value="${extras[p.key] || ''}" placeholder="0" />
-    </label>`).join('');
+    </label>`;
+  }).join('');
 };
 const selectedExtras = () => {
   const out = {};
   document.querySelectorAll('#mg-pitch-types .qty-input').forEach((el) => {
-    const n = Math.max(0, Math.min(20, Math.floor(Number(el.value) || 0)));
+    const n = el.type === 'checkbox' ? (el.checked ? 1 : 0) : Math.max(0, Math.min(20, Math.floor(Number(el.value) || 0)));
     if (n) out[el.dataset.key] = n;
   });
   return out;
 };
 const extrasOf = (src) => (src.extras && Object.keys(src.extras).length
   ? src.extras
-  : Pricing.resolveExtras({ pitchTypes: src.pitchTypes, prices: state.prices }));
+  : Pricing.resolveExtras({ pitchTypes: src.pitchTypes, electricity: src.electricity, prices: state.prices }));
 
 const companionsToText = (list) => (list || []).map((c) => `${c.name}${c.birthDate ? `; ${fmtDate(c.birthDate)}` : ''}`).join('\n');
 const textToCompanions = (text) => String(text || '').split('\n').map((line) => {
@@ -992,7 +996,7 @@ const updateFormPrice = () => {
   const calc = Pricing.calculate({
     arrival: f.arrival.value, departure: f.departure.value,
     adults: Number(f.adults.value) || 0, children: Number(f.children.value) || 0, childrenAge: f.childrenAge.value,
-    extras: selectedExtras(), electricity: document.getElementById('mg-strom').checked, zone: f.stellplatz.value, prices: state.prices,
+    extras: selectedExtras(), zone: f.stellplatz.value, prices: state.prices,
   });
   const box = document.getElementById('mg-price-calc');
   box.innerHTML = calc.nights
@@ -1022,7 +1026,6 @@ const openGuestForm = ({ mode = 'new', guest = null, request = null, zone = '', 
   f.children.value = src.children ?? 0;
   f.childrenAge.value = src.childrenAge || '';
   renderExtras(extrasOf(src));
-  document.getElementById('mg-strom').checked = Boolean(src.electricity);
   // Meldedaten: aus Gast bzw. Adresse aus der Buchungsanfrage
   f.birthDate.value = guest?.birthDate || '';
   f.gender.value = guest?.gender || '';
@@ -1068,7 +1071,7 @@ const bindModalEvents = () => {
     updateFormPrice();
   });
   document.getElementById('mg-pitch-types').addEventListener('input', updateFormPrice);
-  document.getElementById('mg-strom').addEventListener('change', updateFormPrice);
+  document.getElementById('mg-pitch-types').addEventListener('change', updateFormPrice);
   document.getElementById('mg-paid-toggle').addEventListener('click', () => setPaid(document.getElementById('mg-paid-input').value !== 'true'));
 
   form().addEventListener('submit', async (e) => {
@@ -1081,7 +1084,7 @@ const bindModalEvents = () => {
     payload.adults = Number(payload.adults || 0);
     payload.children = Number(payload.children || 0);
     payload.extras = selectedExtras();
-    payload.electricity = document.getElementById('mg-strom').checked;
+    payload.electricity = false; // Strom steckt jetzt in extras (Häkchen-Position)
     payload.pitchTypes = Pricing.describeExtras(payload.extras, state.prices);
     payload.paid = payload.paid === 'true';
     payload.companions = textToCompanions(document.getElementById('mg-companions').value);
@@ -1355,6 +1358,233 @@ document.getElementById('install-dismiss').addEventListener('click', () => {
 window.addEventListener('appinstalled', () => {
   document.getElementById('install-banner').classList.add('hidden');
   _installPrompt = null;
+});
+
+// ─── Preise & Regeln (Editor) ─────────────────────────────────────────────────
+// Entwurf: Kopie der Preise, wird erst mit „Speichern“ übernommen.
+const priceDraft = { list: [], open: null, example: { arrival: '', departure: '', adults: 2, childrenAge: '', zone: 'wiese1', extras: {} } };
+
+const zoneChoices = () => {
+  const map = new Map(Object.entries(Pricing.ZONES));
+  (state.pitches || []).forEach((p) => { if (p.zone && !map.has(p.zone)) map.set(p.zone, p.zoneLabel || p.zone); });
+  return [...map];
+};
+
+const pf = (i, field, value) => `data-pi="${i}" data-pf="${field}"${value !== undefined ? ` value="${escHtml(value)}"` : ''}`;
+const sel = (i, field, options, current) => `<select class="input" ${pf(i, field)}>${Object.entries(options)
+  .map(([v, l]) => `<option value="${escHtml(v)}"${v === current ? ' selected' : ''}>${escHtml(l)}</option>`).join('')}</select>`;
+
+const priceRowBody = (p, i) => {
+  const options = priceDraft.list.filter((o, j) => j !== i && o.when === 'qty');
+  return `
+    <div class="pe-body">
+      <div class="pe-grid">
+        <label class="form-group pe-wide"><span>Bezeichnung</span><input class="input" type="text" ${pf(i, 'label', p.label)} /></label>
+        <label class="form-group"><span>Betrag €</span><input class="input" type="number" step="0.01" min="0" inputmode="decimal" ${pf(i, 'amount', p.amount)} /></label>
+        <label class="form-group pe-wide"><span>Englisch (Website, optional)</span><input class="input" type="text" ${pf(i, 'labelEn', p.labelEn)} /></label>
+        <label class="form-group"><span>Abrechnung</span>${sel(i, 'charge', Pricing.CHARGES, p.charge)}</label>
+        <label class="form-group"><span>Wann</span>${sel(i, 'when', Pricing.WHEN, p.when)}</label>
+        <label class="form-group"><span>Gruppe</span>${sel(i, 'group', Pricing.GROUPS, p.group)}</label>
+        ${p.charge === 'childNight' ? `
+        <label class="form-group"><span>Frei unter (Jahre)</span><input class="input" type="number" min="0" max="30" ${pf(i, 'ageFrom', p.ageFrom)} /></label>
+        <label class="form-group"><span>Kinderpreis bis (Jahre)</span><input class="input" type="number" min="0" max="30" ${pf(i, 'ageTo', p.ageTo)} /></label>` : ''}
+        <label class="form-group"><span>Nur ab Nächten</span><input class="input" type="number" min="0" placeholder="–" ${pf(i, 'minNights', p.minNights ?? '')} /></label>
+        <label class="form-group"><span>Nur bis Nächte</span><input class="input" type="number" min="0" placeholder="–" ${pf(i, 'maxNights', p.maxNights ?? '')} /></label>
+        <label class="form-group"><span>Zeitraum von (TT.MM.)</span><input class="input" type="text" placeholder="z. B. 01.07." ${pf(i, 'seasonFrom', Pricing.seasonToDisplay(p.seasonFrom))} /></label>
+        <label class="form-group"><span>Zeitraum bis (TT.MM.)</span><input class="input" type="text" placeholder="z. B. 31.08." ${pf(i, 'seasonTo', Pricing.seasonToDisplay(p.seasonTo))} /></label>
+        ${p.when === 'qty' ? `<label class="form-group pe-wide"><span>Inklusive je Stück</span>${sel(i, 'includes', { '': '– nichts –', ...Object.fromEntries(options.map((o) => [o.key, o.label])) }, p.includes)}</label>` : ''}
+      </div>
+      <div class="pe-zones"><span>Nur auf:</span>${zoneChoices().map(([z, l]) => `
+        <label class="check-row"><input type="checkbox" data-pi="${i}" data-pf="zone" value="${escHtml(z)}"${p.zones.includes(z) ? ' checked' : ''} /> ${escHtml(l)}</label>`).join('')}
+        <small>(nichts angehakt = überall)</small></div>
+      <div class="pe-flags">
+        <label class="check-row"><input type="checkbox" ${pf(i, 'touristTax')}${p.touristTax ? ' checked' : ''} /> ist Ortstaxe (Bericht)</label>
+        <label class="check-row"><input type="checkbox" ${pf(i, 'active')}${p.active ? ' checked' : ''} /> aktiv (anzeigen &amp; berechnen)</label>
+      </div>
+      <div class="pe-tools">
+        <button type="button" class="btn btn-outline btn-sm" data-action="price-move" data-i="${i}" data-dir="-1" aria-label="nach oben">↑</button>
+        <button type="button" class="btn btn-outline btn-sm" data-action="price-move" data-i="${i}" data-dir="1" aria-label="nach unten">↓</button>
+        <button type="button" class="btn btn-outline btn-sm" data-action="price-copy" data-i="${i}">Kopieren</button>
+        <button type="button" class="btn btn-danger btn-sm" data-action="price-delete" data-i="${i}">Löschen</button>
+      </div>
+    </div>`;
+};
+
+const renderPriceEditor = () => {
+  const box = document.getElementById('prices-editor');
+  box.innerHTML = Object.entries(Pricing.GROUPS).map(([g, title]) => {
+    const rows = priceDraft.list.map((p, i) => [p, i]).filter(([p]) => p.group === g);
+    return `
+      <section class="pe-group">
+        <h3>${escHtml(title)}</h3>
+        ${rows.map(([p, i]) => `
+          <div class="pe-row${p.active ? '' : ' is-off'}${priceDraft.open === i ? ' is-open' : ''}">
+            <button type="button" class="pe-head" data-action="price-toggle" data-i="${i}">
+              <span class="pe-name">${escHtml(p.label || 'Neue Position')}</span>
+              <span class="pe-amount">${eur(p.amount)}</span>
+              <span class="pe-rule">${escHtml(Pricing.describeRule(p))}</span>
+            </button>
+            ${priceDraft.open === i ? priceRowBody(p, i) : ''}
+          </div>`).join('') || '<p class="muted-note">Keine Positionen.</p>'}
+        <button type="button" class="btn btn-outline btn-sm pe-add" data-action="price-add" data-group="${g}">+ Position</button>
+      </section>`;
+  }).join('');
+  renderPriceExample();
+};
+
+const renderPriceExample = () => {
+  const ex = priceDraft.example;
+  const opts = priceDraft.list.filter((p) => p.active && (p.when === 'qty' || p.when === 'check'));
+  const calc = Pricing.calculate({ ...ex, children: Pricing.parseAges(ex.childrenAge).length, prices: priceDraft.list });
+  const box = document.getElementById('prices-example');
+  const focused = document.activeElement?.dataset?.ex;
+  box.innerHTML = `
+    <div class="pe-grid">
+      <label class="form-group"><span>Anreise</span><input class="input" type="date" data-ex="arrival" value="${ex.arrival}" /></label>
+      <label class="form-group"><span>Abreise</span><input class="input" type="date" data-ex="departure" value="${ex.departure}" /></label>
+      <label class="form-group"><span>Erwachsene</span><input class="input" type="number" min="0" data-ex="adults" value="${ex.adults}" /></label>
+      <label class="form-group"><span>Alter Kinder</span><input class="input" type="text" placeholder="z. B. 4, 9" data-ex="childrenAge" value="${escHtml(ex.childrenAge)}" /></label>
+      <label class="form-group"><span>Zone</span><select class="input" data-ex="zone">${zoneChoices().map(([z, l]) => `<option value="${escHtml(z)}"${z === ex.zone ? ' selected' : ''}>${escHtml(l)}</option>`).join('')}</select></label>
+    </div>
+    <div class="qty-grid" style="margin-top:0.5rem">${opts.map((p) => p.when === 'check'
+      ? `<label class="qty-row"><span>${escHtml(p.label)}</span><input type="checkbox" data-ex-extra="${escHtml(p.key)}"${ex.extras[p.key] ? ' checked' : ''} /></label>`
+      : `<label class="qty-row"><span>${escHtml(p.label)}</span><input class="input qty-input" type="number" min="0" max="20" data-ex-extra="${escHtml(p.key)}" value="${ex.extras[p.key] || ''}" placeholder="0" /></label>`).join('')}</div>
+    <ul class="pe-lines">${calc.lines.map((l) => `<li><span>${escHtml(l.label)}</span><span>${eur(l.amount)}</span></li>`).join('') || '<li><span>Keine Nächte</span><span></span></li>'}
+      <li class="pe-total"><span>Gesamt (${calc.nights} ${calc.nights === 1 ? 'Nacht' : 'Nächte'})</span><span>${eur(calc.total)}</span></li></ul>`;
+  if (focused) box.querySelector(`[data-ex="${focused}"]`)?.focus();
+};
+
+const openPriceEditor = () => {
+  priceDraft.list = Pricing.normalizePrices(state.prices);
+  priceDraft.open = null;
+  const t = today();
+  priceDraft.example = { ...priceDraft.example, arrival: t, departure: addDays(t, 3), extras: {} };
+  document.getElementById('prices-status').style.display = 'none';
+  closeSettingsModal();
+  renderPriceEditor();
+  document.getElementById('prices-overlay').classList.remove('hidden');
+};
+const closePriceEditor = () => document.getElementById('prices-overlay').classList.add('hidden');
+
+on('prices-open', openPriceEditor);
+on('prices-close', () => {
+  const changed = JSON.stringify(priceDraft.list) !== JSON.stringify(Pricing.normalizePrices(state.prices));
+  if (!changed || confirm('Änderungen verwerfen?')) closePriceEditor();
+});
+on('price-toggle', (el) => { const i = Number(el.dataset.i); priceDraft.open = priceDraft.open === i ? null : i; renderPriceEditor(); });
+on('price-add', (el) => {
+  const g = el.dataset.group;
+  const p = Pricing.normalizePrice({
+    key: `p${Date.now().toString(36)}`, label: '', amount: 0, group: g,
+    charge: g === 'person' ? 'personNight' : 'unitNight', when: g === 'pitch' ? 'qty' : 'always',
+  });
+  p.selectionValue = ''; // wird beim Speichern zur Bezeichnung
+  priceDraft.list.push(p);
+  priceDraft.open = priceDraft.list.length - 1;
+  renderPriceEditor();
+  document.querySelector(`[data-pi="${priceDraft.open}"][data-pf="label"]`)?.focus();
+});
+on('price-copy', (el) => {
+  const i = Number(el.dataset.i);
+  const copy = { ...priceDraft.list[i], key: `p${Date.now().toString(36)}`, label: `${priceDraft.list[i].label} (Kopie)`, selectionValue: '' };
+  priceDraft.list.splice(i + 1, 0, copy);
+  priceDraft.open = i + 1;
+  renderPriceEditor();
+});
+on('price-delete', (el) => {
+  const i = Number(el.dataset.i);
+  const p = priceDraft.list[i];
+  if (!confirm(`„${p.label || 'Position'}“ löschen? Tipp: „aktiv“ abhaken blendet sie nur aus.`)) return;
+  priceDraft.list.splice(i, 1);
+  priceDraft.list.forEach((o) => { if (o.includes === p.key) o.includes = ''; });
+  priceDraft.open = null;
+  renderPriceEditor();
+});
+on('price-move', (el) => {
+  const i = Number(el.dataset.i);
+  const dir = Number(el.dataset.dir);
+  const g = priceDraft.list[i].group;
+  // nächste Position derselben Gruppe suchen
+  let j = i + dir;
+  while (j >= 0 && j < priceDraft.list.length && priceDraft.list[j].group !== g) j += dir;
+  if (j < 0 || j >= priceDraft.list.length) return;
+  [priceDraft.list[i], priceDraft.list[j]] = [priceDraft.list[j], priceDraft.list[i]];
+  priceDraft.open = j;
+  renderPriceEditor();
+});
+on('prices-save', async (el) => {
+  const status = document.getElementById('prices-status');
+  const list = priceDraft.list.map((p) => ({ ...p, selectionValue: p.selectionValue || p.label }));
+  const { errors } = Pricing.sanitizePrices(list);
+  if (errors.length) {
+    status.textContent = errors.join(' ');
+    status.className = 'form-status error'; status.style.display = '';
+    return;
+  }
+  el.disabled = true;
+  try {
+    const res = await api('/api/app/prices', { method: 'PUT', body: JSON.stringify({ prices: list }) });
+    state.prices = res.prices || list;
+    closePriceEditor();
+    showToast('Preise gespeichert – gilt jetzt auch auf der Website.', 'success');
+    refreshAll().catch(() => {});
+  } catch (err) {
+    status.textContent = err.message;
+    status.className = 'form-status error'; status.style.display = '';
+  } finally {
+    el.disabled = false;
+  }
+});
+
+const onPriceField = (e) => {
+  const t = e.target;
+  if (t.dataset.ex) {
+    const ex = priceDraft.example;
+    ex[t.dataset.ex] = t.dataset.ex === 'adults' ? Number(t.value || 0) : t.value;
+    if (e.type === 'change' || t.tagName === 'INPUT') renderPriceExample();
+    return;
+  }
+  if (t.dataset.exExtra) {
+    const n = t.type === 'checkbox' ? (t.checked ? 1 : 0) : Math.max(0, Math.min(20, Math.floor(Number(t.value) || 0)));
+    priceDraft.example.extras[t.dataset.exExtra] = n;
+    if (e.type === 'change') renderPriceExample();
+    else { const v = t.value; renderPriceExample(); const again = document.querySelector(`[data-ex-extra="${t.dataset.exExtra}"]`); if (again) { again.focus(); again.value = v; } }
+    return;
+  }
+  if (t.dataset.pi === undefined) return;
+  const p = priceDraft.list[Number(t.dataset.pi)];
+  const f = t.dataset.pf;
+  if (f === 'zone') {
+    p.zones = [...document.querySelectorAll(`[data-pi="${t.dataset.pi}"][data-pf="zone"]:checked`)].map((x) => x.value);
+  } else if (f === 'touristTax' || f === 'active') {
+    p[f] = t.checked;
+  } else if (f === 'amount') {
+    p.amount = t.value === '' ? 0 : Number(t.value);
+  } else if (['minNights', 'maxNights', 'ageFrom', 'ageTo'].includes(f)) {
+    p[f] = t.value === '' ? null : Number(t.value);
+  } else if (f === 'seasonFrom' || f === 'seasonTo') {
+    p[f] = Pricing.seasonFromDisplay(t.value);
+  } else {
+    p[f] = t.value;
+  }
+  if (f === 'charge' && p.charge === 'childNight') { p.ageFrom = p.ageFrom ?? 5; p.ageTo = p.ageTo ?? 14; }
+  if (f === 'group' || f === 'charge' || f === 'when') {
+    renderPriceEditor(); // Felder ändern sich
+    return;
+  }
+  // nur Kopfzeile + Beispiel aktualisieren (Fokus bleibt im Feld)
+  const row = t.closest('.pe-row');
+  if (row) {
+    row.querySelector('.pe-name').textContent = p.label || 'Neue Position';
+    row.querySelector('.pe-amount').textContent = eur(p.amount);
+    row.querySelector('.pe-rule').textContent = Pricing.describeRule(p);
+    row.classList.toggle('is-off', !p.active);
+  }
+  renderPriceExample();
+};
+document.getElementById('prices-overlay').addEventListener('input', onPriceField);
+document.getElementById('prices-overlay').addEventListener('change', (e) => {
+  if (e.target.type === 'checkbox' || e.target.tagName === 'SELECT') onPriceField(e);
 });
 
 boot();

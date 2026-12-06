@@ -178,7 +178,6 @@
       <div class="form-group">
         <label>Fahrzeuge, Zelte, Hunde (Anzahl)</label>
         <div class="qty-grid" id="mg-pitch-types"></div>
-        <label class="check-row" style="margin-top:0.4rem"><input type="checkbox" id="mg-strom" name="electricity" value="true" /> Strom</label>
       </div>
 
       <p class="form-section">Kontakt</p>
@@ -313,6 +312,30 @@
   <option>Österreich</option><option>Deutschland</option><option>Schweiz</option><option>Italien</option><option>Niederlande</option><option>Belgien</option><option>Tschechien</option><option>Polen</option><option>Ungarn</option><option>Slowenien</option><option>Frankreich</option><option>Dänemark</option><option>Vereinigtes Königreich</option>
 </datalist>
 
+<!-- ══════════════════════════════════════ MODAL: PREISE ══ -->
+<div id="prices-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="prices-title">
+  <div class="modal modal-wide" id="prices-panel">
+    <div class="modal-handle"></div>
+    <div class="modal-header">
+      <h2 class="modal-title" id="prices-title">Preise &amp; Regeln</h2>
+      <button class="btn-icon" data-action="prices-close" aria-label="Schließen">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <p class="muted-note">Antippen zum Bearbeiten. Änderungen gelten nach „Speichern“ sofort für App und Website (Preisliste und Rechner).</p>
+    <div id="prices-editor"></div>
+    <details class="price-example" open>
+      <summary>Beispielrechnung</summary>
+      <div id="prices-example"></div>
+    </details>
+    <div class="prices-actions">
+      <p id="prices-status" class="form-status" style="display:none"></p>
+      <button type="button" class="btn btn-outline" data-action="prices-close">Verwerfen</button>
+      <button type="button" class="btn btn-primary" data-action="prices-save">Speichern</button>
+    </div>
+  </div>
+</div>
+
 <!-- ══════════════════════════════════════ MODAL: EINSTELLUNGEN ══ -->
 <div id="settings-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
   <div class="modal" id="settings-panel">
@@ -325,6 +348,10 @@
         </svg>
       </button>
     </div>
+
+    <!-- Preise -->
+    <p class="settings-section-title">Preise</p>
+    <button type="button" class="btn btn-outline btn-full" data-action="prices-open">Preise &amp; Regeln bearbeiten</button>
 
     <!-- E-Mail & Kontakt -->
     <p class="settings-section-title">E-Mail &amp; Kontakt</p>

@@ -840,7 +840,9 @@ app.get('/api/app/reports/tourist-tax', requireAuth, asyncRoute(async (req, res)
   const [y, m] = month.split('-').map(Number);
   const to = `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}-01`;
   const [guests, prices] = await Promise.all([loadAllGuests(), loadPrices()]);
-  const rate = Number((prices.find((p) => p.key === 'touristTaxAdult') || {}).amount ?? 0);
+  // Satz = Summe aller aktiven Positionen mit Markierung „Ortstaxe“ (Standard: touristTaxAdult)
+  const rate = Pricing.round2(Pricing.normalizePrices(prices.length ? prices : [{ key: 'touristTaxAdult', amount: Pricing.DEFAULT_PRICES.touristTaxAdult }])
+    .filter((p) => p.active && p.touristTax).reduce((s, p) => s + p.amount, 0));
   const rows = guests
     .filter((g) => g.arrival && g.departure && overlaps(from, to, g.arrival, g.departure))
     .map((g) => {
@@ -859,6 +861,15 @@ app.get('/api/app/reports/tourist-tax', requireAuth, asyncRoute(async (req, res)
     .sort((a, b) => a.arrival.localeCompare(b.arrival));
   const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
   res.json({ month, rate, rows, totals: { personNights: sum('personNights'), amount: Pricing.round2(sum('amount')), guests: rows.length } });
+}));
+
+// Preise mit Regeln bearbeiten (einzige Stelle; Website liest dieselbe Collection)
+app.put('/api/app/prices', requireAuth, asyncRoute(async (req, res) => {
+  const { prices, errors } = Pricing.sanitizePrices((req.body || {}).prices);
+  if (errors.length) return res.status(400).json({ error: errors.join(' '), errors });
+  if (!prices.length) return res.status(400).json({ error: 'Mindestens eine Preisposition ist nötig.' });
+  await repo.replacePrices(prices);
+  res.json({ ok: true, prices: await loadPrices() });
 }));
 
 // Reservierung direkt in der App anlegen (z. B. telefonische Buchung) → gilt als bestätigt
