@@ -1,8 +1,8 @@
 # Deploy der Camping-App auf Cloud Run (Daten in Firestore, Login über Firebase Auth).
 # Voraussetzung: gcloud mit eigenem Login. Es werden keine Service-Account-Keys erzeugt.
 param(
-  [Parameter(Mandatory = $true)][string]$ProjectId,
-  [Parameter(Mandatory = $true)][string]$Region,
+  [string]$ProjectId = "crowforge-platform",
+  [string]$Region = "europe-west1",
   [string]$ServiceName = "camping-app",
   [string]$ServiceAccountName = "camping-app-runner",
   [string]$FirestoreDatabaseId = "",
@@ -17,7 +17,6 @@ param(
 $ErrorActionPreference = "Stop"
 $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $ServiceAccountEmail = "$ServiceAccountName@$ProjectId.iam.gserviceaccount.com"
-$EnvFile = Join-Path $PSScriptRoot "cloudrun.env.generated.yaml"
 
 gcloud config set project $ProjectId
 
@@ -34,15 +33,16 @@ foreach ($role in @("roles/datastore.user", "roles/firebaseauth.admin")) {
   gcloud projects add-iam-policy-binding $ProjectId --member="serviceAccount:$ServiceAccountEmail" --role=$role --condition=None | Out-Null
 }
 
-@"
-NODE_ENV: "production"
-FIREBASE_PROJECT_ID: "$ProjectId"
-FIRESTORE_DATABASE_ID: "$FirestoreDatabaseId"
-FIREBASE_WEB_API_KEY: "$FirebaseWebApiKey"
-ADMIN_EMAIL: "$AdminEmail"
-RESEND_FROM_EMAIL: "$ResendFromEmail"
-RESEND_FROM_NAME: "$ResendFromName"
-"@ | Set-Content -Encoding utf8 $EnvFile
+# Nur diese Variablen setzen/aktualisieren – bereits gesetzte (z. B. RESEND_API_KEY) bleiben erhalten.
+$envVars = @(
+  "NODE_ENV=production",
+  "FIREBASE_PROJECT_ID=$ProjectId",
+  "FIRESTORE_DATABASE_ID=$FirestoreDatabaseId",
+  "FIREBASE_WEB_API_KEY=$FirebaseWebApiKey",
+  "ADMIN_EMAIL=$AdminEmail",
+  "RESEND_FROM_EMAIL=$ResendFromEmail",
+  "RESEND_FROM_NAME=$ResendFromName"
+)
 
 $deployArgs = @(
   "run", "deploy", $ServiceName,
@@ -52,7 +52,7 @@ $deployArgs = @(
   "--allow-unauthenticated",
   "--port", "8080",
   "--max-instances", "3",
-  "--env-vars-file", $EnvFile
+  "--update-env-vars", ("^@^" + ($envVars -join "@"))
 )
 if ($ResendApiKeySecret) {
   gcloud secrets add-iam-policy-binding $ResendApiKeySecret --member="serviceAccount:$ServiceAccountEmail" --role="roles/secretmanager.secretAccessor" | Out-Null

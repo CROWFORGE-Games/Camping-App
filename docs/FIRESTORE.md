@@ -69,7 +69,13 @@ export FIREBASE_PROJECT_ID=crowforge-platform
    ```
 5. **Schreiben:** gleicher Befehl mit `--apply`. Mehrfach ausführbar, bestehende Dokumente
    werden übersprungen (`--overwrite` erzwingt Überschreiben).
-6. **Deployen** (beide Services, siehe `deploy/google-cloud/`).
+6. **Deployen** (beide Services, Region `europe-west1`, Services `camping-app` und `camping-website`):
+   ```
+   pwsh ./deploy/google-cloud/deploy.ps1 -FirebaseWebApiKey <key> -AdminEmail <mail>            # Camping-App
+   pwsh ./deploy/google-cloud/deploy.ps1 -BucketName <state-bucket> -FirebaseWebApiKey <key> -AdminEmail <mail>  # Website
+   ```
+   Bestehende Variablen/Secrets (z. B. `RESEND_API_KEY`) bleiben erhalten. Der Service `campiing-app`
+   (Tippfehler-Duplikat) wird nicht angefasst – nach dem Test prüfen und ggf. löschen.
 7. **Aufräumen:** Zeile `adminPassword` im Sheet „Einstellungen“ löschen, Apps-Script-Deployment
    deaktivieren, Sheet archivieren. Das alte Admin-Passwort gilt als kompromittiert.
 
