@@ -27,8 +27,8 @@ const askHidden = (question) => new Promise((resolve) => {
   let user = await auth.getUserByEmail(email).catch(() => null);
 
   if (!user) {
-    const password = await askHidden('Neues Passwort (min. 10 Zeichen): ');
-    if (password.length < 10) throw new Error('Passwort zu kurz.');
+    const password = await askHidden('Neues Passwort (min. 6 Zeichen): ');
+    if (password.length < 6) throw new Error('Passwort zu kurz.');
     user = await auth.createUser({ email, password, emailVerified: true });
     console.log(`Benutzer angelegt: ${email}`);
   } else {
