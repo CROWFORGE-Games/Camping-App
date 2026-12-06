@@ -1,11 +1,12 @@
 'use strict';
 
-const CACHE_NAME = 'hiasen-hof-v6';
+const CACHE_NAME = 'hiasen-hof-v7';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
   '/app.js',
   '/pricing.js',
+  '/price-editor.js',
   '/styles.css',
   '/manifest.json',
   '/assets/HiasenHofLogo.png',

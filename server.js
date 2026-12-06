@@ -683,6 +683,7 @@ app.get('/api/app/bootstrap', requireAuth, asyncRoute(async (_req, res) => {
     guests: guests.map((g) => ({ ...g, calculatedPrice: priceFor(g, prices).total })),
     requests: await enrichRequests(inquiries, prices),
     prices,
+    pricesVersion: Pricing.versionOf(prices),
     pitches: computePitches(pitchList, guests, requests, blocks, today),
     weekData: computeWeekData(pitchList, guests, requests, blocks, today),
     weekFrom: today,
@@ -865,11 +866,22 @@ app.get('/api/app/reports/tourist-tax', requireAuth, asyncRoute(async (req, res)
 
 // Preise mit Regeln bearbeiten (einzige Stelle; Website liest dieselbe Collection)
 app.put('/api/app/prices', requireAuth, asyncRoute(async (req, res) => {
-  const { prices, errors } = Pricing.sanitizePrices((req.body || {}).prices);
+  const body = req.body || {};
+  // Gleichzeitiges Bearbeiten (App + Website): nur speichern, wenn die Preise seit dem Laden unverändert sind
+  if (body.version && body.version !== Pricing.versionOf(await loadPrices())) {
+    return res.status(409).json({ error: 'Die Preise wurden inzwischen geändert. Bitte neu laden.' });
+  }
+  const { prices, errors } = Pricing.sanitizePrices(body.prices);
   if (errors.length) return res.status(400).json({ error: errors.join(' '), errors });
   if (!prices.length) return res.status(400).json({ error: 'Mindestens eine Preisposition ist nötig.' });
   await repo.replacePrices(prices);
-  res.json({ ok: true, prices: await loadPrices() });
+  const saved = await loadPrices();
+  res.json({ ok: true, prices: saved, version: Pricing.versionOf(saved) });
+}));
+
+app.get('/api/app/prices', requireAuth, asyncRoute(async (_req, res) => {
+  const prices = await loadPrices();
+  res.json({ prices, version: Pricing.versionOf(prices) });
 }));
 
 // Reservierung direkt in der App anlegen (z. B. telefonische Buchung) → gilt als bestätigt
@@ -1000,7 +1012,7 @@ app.patch('/api/app/settings', requireAuth, asyncRoute(async (req, res) => {
 
 // Statische Dateien + SPA-Fallback (nur GET auf Nicht-API-Pfade)
 // Nur die Frontend-Dateien ausliefern – nie server.js, lib/, node_modules, package.json …
-const PUBLIC_FILES = ['app.js', 'pricing.js', 'styles.css', 'sw.js', 'manifest.json', 'index.html'];
+const PUBLIC_FILES = ['app.js', 'pricing.js', 'price-editor.js', 'styles.css', 'sw.js', 'manifest.json', 'index.html'];
 PUBLIC_FILES.forEach((file) => {
   app.get(`/${file}`, (_req, res) => {
     if (file === 'sw.js' || file === 'index.html') res.setHeader('Cache-Control', 'no-cache');
