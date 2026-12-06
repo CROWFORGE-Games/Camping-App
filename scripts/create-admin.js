@@ -24,12 +24,13 @@ const askHidden = (question) => new Promise((resolve) => {
 
 (async () => {
   const { auth } = require('../lib/firebase');
+  const { toFirebasePassword, MIN_PASSWORD_LENGTH } = require('../lib/auth');
   let user = await auth.getUserByEmail(email).catch(() => null);
 
   if (!user) {
-    const password = await askHidden('Neues Passwort (min. 6 Zeichen): ');
-    if (password.length < 6) throw new Error('Passwort zu kurz.');
-    user = await auth.createUser({ email, password, emailVerified: true });
+    const password = await askHidden(`Neues Passwort (min. ${MIN_PASSWORD_LENGTH} Zeichen): `);
+    if (password.length < MIN_PASSWORD_LENGTH) throw new Error('Passwort zu kurz.');
+    user = await auth.createUser({ email, password: toFirebasePassword(password), emailVerified: true });
     console.log(`Benutzer angelegt: ${email}`);
   } else {
     console.log(`Benutzer existiert bereits (z. B. aus einem anderen Projekt): ${email} – bekommt zusätzlich Camping-Zugriff.`);
