@@ -22,13 +22,13 @@ Die Datenbank `(default)` im Projekt wird **mit anderen Projekten geteilt**. Des
 
 | Collection / Dokument (ohne Präfix `camping_`) | Inhalt | Schreibt |
 |---|---|---|
-| `inquiries/{id}` | Buchungs- (`type: booking`) und Kontaktanfragen (`type: contact`). `status`: `new` \| `confirmed` \| `cancelled` \| `done`. Datumsfelder `arrival`/`departure` als `YYYY-MM-DD`, `createdAt` als ISO. Buchungen: `preferredPitchZone`, `preferredPitchNumber`. `mail.notify` / `mail.guest`: `{ status: sent\|failed\|disabled, at, error }` (Website-Mails). | Website (neu), beide (Status/Antwort) |
+| `inquiries/{id}` | Buchungs- (`type: booking`) und Kontaktanfragen (`type: contact`). `status`: `new` \| `confirmed` \| `cancelled` \| `done`. Datumsfelder `arrival`/`departure` als `YYYY-MM-DD`, `createdAt` als ISO. `lang`: `de`\|`en` (Formularsprache). Buchungen: `preferredPitchZone`, `preferredPitchNumber`. `mail.notify` / `mail.guest`: `{ status: sent\|failed\|disabled, at, error }` (Website-Mails). | Website (neu), beide (Status/Antwort) |
 | `guests/{id}` | Gäste (Gästeverzeichnis). `status` (`active` \| `checkedOut`), `stellplatzZone` (`wiese1`, `see`, …), `stellplatznummer`, `arrival`, `departure`, `price` (leer = berechnet), `paid`, `paidAt`, `paymentMethod`, `notes`, Gästeblatt: `birthDate`, `gender`, `nationality`, `street`, `zip`, `city`, `country`, `docType`, `docNumber`, `docIssueDate`, `docAuthority`, `companions[{name, birthDate}]`. Check-out setzt `status: checkedOut` (bleibt 7 Jahre als Gästeverzeichnis); ausgecheckte Gäste belegen keinen Platz. | App |
 | `pitches/{zone-nummer}` | Stellplätze: `zone`, `zoneLabel`, `number`, `status` (Grundstatus), `active`. | Website-Admin |
 | `blocks/{id}` | Manuelle Sperren mit Zeitraum (`zone`, `number`, `status`, `from`, `to`). | manuell |
 | `prices/{key}` | Preise inkl. `sort`, optional `labelEn`. Pflicht-Schlüssel für den Preisrechner: `adult`, `touristTaxAdult`, `child`, `seeNight`, `seeWeek`, `oneNightHighSeason`. App liest sie für den Preisrechner. | Website-Admin |
 | `content/site` | Website-Inhalte, nur Abweichungen von den HTML-Vorlagen: `texts.{key}.{de,en}`, `images.{key}`, `pitchPositions.{zone}.{nr}`. | Website-Admin |
-| `settings/main` | `siteName`, `bookingRecipientEmail`, `bookingPhone`, `senderName`, `cc`. **Kein Passwort.** | beide |
+| `settings/main` | `siteName`, `bookingRecipientEmail`, `bookingPhone`, `senderName`, `cc`, `guestMailSubjectDe/En`, `guestMailTextDe/En` (Bestätigungsmail an Gäste, leer = Standard aus `lib/guest-mail.js`). **Kein Passwort.** | beide |
 | `pages/{lang}_{slug}` | Veraltet (ganze Seiten-HTML), wird nicht mehr gelesen. | – |
 | `pushSubscriptions/{hash}` | Web-Push-Abos der Admins. | Website |
 | `private/vapid` | VAPID-Schlüssel für Web Push (nur Server). | Website |
