@@ -22,7 +22,7 @@ Die Datenbank `(default)` im Projekt wird **mit anderen Projekten geteilt**. Des
 
 | Collection / Dokument (ohne Präfix `camping_`) | Inhalt | Schreibt |
 |---|---|---|
-| `inquiries/{id}` | Buchungs- (`type: booking`) und Kontaktanfragen (`type: contact`). `status`: `new` \| `confirmed` \| `cancelled` \| `done`. Datumsfelder `arrival`/`departure` als `YYYY-MM-DD`, `createdAt` als ISO. Buchungen: `preferredPitchZone`, `preferredPitchNumber`. | Website (neu), beide (Status/Antwort) |
+| `inquiries/{id}` | Buchungs- (`type: booking`) und Kontaktanfragen (`type: contact`). `status`: `new` \| `confirmed` \| `cancelled` \| `done`. Datumsfelder `arrival`/`departure` als `YYYY-MM-DD`, `createdAt` als ISO. Buchungen: `preferredPitchZone`, `preferredPitchNumber`. `mail.notify` / `mail.guest`: `{ status: sent\|failed\|disabled, at, error }` (Website-Mails). | Website (neu), beide (Status/Antwort) |
 | `guests/{id}` | Eingecheckte Gäste. `stellplatzZone` (`wiese1`, `see`, …), `stellplatznummer`, `arrival`, `departure`, `paid`, `notes`. Check-out löscht das Dokument. | App |
 | `pitches/{zone-nummer}` | Stellplätze: `zone`, `zoneLabel`, `number`, `status` (Grundstatus), `active`. | Website-Admin |
 | `blocks/{id}` | Manuelle Sperren mit Zeitraum (`zone`, `number`, `status`, `from`, `to`). | manuell |
@@ -58,7 +58,7 @@ export FIREBASE_PROJECT_ID=crowforge-platform
   pwsh ./deploy/google-cloud/deploy.ps1 -FirebaseWebApiKey <key> -AdminEmail <mail>            # Camping-App
   pwsh ./deploy/google-cloud/deploy.ps1 -BucketName <bucket> -FirebaseWebApiKey <key> -AdminEmail <mail>  # Website
   ```
-  Bestehende Variablen/Secrets (z. B. `RESEND_API_KEY`) bleiben erhalten.
+  Bestehende Variablen/Secrets (z. B. `SMTP_PASS`) bleiben erhalten.
 
 ## Lokal entwickeln
 

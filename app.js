@@ -12,7 +12,7 @@ const state = {
   requestFilter: 'new',
   selectedWeekDay: null,
   settings: {},
-  resendConfigured: false,
+  mailConfigured: false,
   guestSearch: '',
   today: null,  // Server-seitiges "heute" (Europe/Vienna) – verhindert TZ-Mismatch
 };
@@ -135,7 +135,7 @@ const applyBootstrapData = (data, { resetDay = false } = {}) => {
   state.today           = data.today    || todayStr(); // Server-Datum (Vienna-TZ)
   if (resetDay) state.selectedWeekDay = state.today;
   state.settings        = data.settings || {};
-  state.resendConfigured = Boolean(data.resendConfigured);
+  state.mailConfigured = Boolean(data.mailConfigured);
 };
 
 const loadBootstrap = async () => {
@@ -742,7 +742,7 @@ const renderRequestsTab = () => {
   };
 
   panel.innerHTML = `
-    ${!state.resendConfigured ? `<p class="config-warning" style="margin-top:0.5rem">📧 Resend nicht konfiguriert – E-Mail-Versand deaktiviert</p>` : ''}
+    ${!state.mailConfigured ? `<p class="config-warning" style="margin-top:0.5rem">📧 E-Mail-Versand nicht eingerichtet (SMTP fehlt) – Antworten und Bestätigungen gehen nicht raus</p>` : ''}
 
     <div class="filter-tabs">
       ${filters.map(f => `
@@ -761,6 +761,18 @@ const renderRequestsTab = () => {
   bindRequestEvents();
 };
 
+// Zeigt nur Probleme an: fehlgeschlagene oder nicht versendete Website-Mails
+const mailStatusHtml = (mail) => {
+  if (!mail) return '';
+  const label = { notify: 'Mail an Campingplatz', guest: 'Bestätigung an Gast' };
+  const problems = ['notify', 'guest']
+    .filter((key) => mail[key] && mail[key].status && mail[key].status !== 'sent')
+    .map((key) => `${label[key]}: ${mail[key].status === 'failed' ? 'fehlgeschlagen' : 'nicht versendet'}`);
+  if (problems.length === 0) return '';
+  const detail = ['notify', 'guest'].map((key) => mail[key]?.error).filter(Boolean).join(' · ');
+  return `<p class="config-warning" style="margin:0.4rem 0 0" title="${escHtml(detail)}">📧 ${escHtml(problems.join(' · '))}</p>`;
+};
+
 const renderRequestCard = (req) => {
   const statusLabels = { new: 'Neu', confirmed: 'Bestätigt', cancelled: 'Abgelehnt', done: 'Erledigt' };
   const statusBadge  = { new: 'new', confirmed: 'confirmed', cancelled: 'cancelled', done: 'paid' };
@@ -770,7 +782,7 @@ const renderRequestCard = (req) => {
   const replyTpl   = `vielen Dank für Ihre Anfrage.\n\n\n\nMit freundlichen Grüßen\nIhr Team vom Hiasen Hof am Thiersee`;
 
   const pax = [req.adults ? `${req.adults} Erw.` : '', req.children ? `${req.children} Kinder` : ''].filter(Boolean).join(', ');
-  const dis = !state.resendConfigured ? 'disabled title="Resend nicht konfiguriert"' : '';
+  const dis = !state.mailConfigured ? 'disabled title="E-Mail-Versand nicht eingerichtet"' : '';
 
   return `
     <div class="req-card req-card-${escHtml(req.status || 'new')}" data-id="${escHtml(req.id)}">
@@ -786,6 +798,7 @@ const renderRequestCard = (req) => {
             ${req.estimatedTotal ? `<span>${escHtml(req.estimatedTotal)}</span>` : ''}
           </div>
           ${req.message ? `<p class="req-message">${escHtml(req.message)}</p>` : ''}
+          ${mailStatusHtml(req.mail)}
         </div>
         <span class="badge badge-${escHtml(statusBadge[req.status] || 'new')}">${escHtml(statusLabels[req.status] || req.status)}</span>
       </div>
