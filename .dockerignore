@@ -4,4 +4,10 @@ data/
 .git
 .gitignore
 deploy/
+docs/
+scripts/
+firebase.json
+firestore.rules
+firestore.indexes.json
+*-debug.log
 *.md

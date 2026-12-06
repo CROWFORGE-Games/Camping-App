@@ -12,7 +12,6 @@ const state = {
   requestFilter: 'new',
   selectedWeekDay: null,
   settings: {},
-  gasEnabled: false,
   resendConfigured: false,
   guestSearch: '',
   syncing: false,
@@ -187,7 +186,6 @@ const applyBootstrapData = (data, { resetDay = false } = {}) => {
   state.today           = data.today    || todayStr(); // Server-Datum (Vienna-TZ)
   if (resetDay) state.selectedWeekDay = state.today;
   state.settings        = data.settings || {};
-  state.gasEnabled      = Boolean(data.gasEnabled);
   state.resendConfigured = Boolean(data.resendConfigured);
   state.syncing         = Boolean(data.sync?.syncing);
   state.lastSync        = data.sync?.lastSync ?? null;
@@ -301,7 +299,6 @@ const renderCampingTab = () => {
   const occupancyPct = totalPitches > 0 ? Math.round(occupiedPitches / totalPitches * 100) : '–';
 
   panel.innerHTML = `
-    ${!state.gasEnabled ? `<p class="gas-warning">⚠️ Google Sheets nicht verbunden – lokaler Modus</p>` : ''}
 
     <div class="stat-row">
       <div class="stat-card stat-card-green">
@@ -633,7 +630,6 @@ const renderPitchesTab = () => {
   const zones = [...new Set(state.pitches.map(p => p.zone))];
 
   panel.innerHTML = `
-    ${!state.gasEnabled ? `<p class="gas-warning">⚠️ Google Sheets nicht verbunden – lokaler Modus</p>` : ''}
 
     <!-- Wochennavigation -->
     <div class="week-nav" style="margin-top:0.25rem">
@@ -804,7 +800,6 @@ const renderRequestsTab = () => {
   };
 
   panel.innerHTML = `
-    ${!state.gasEnabled ? `<p class="gas-warning">⚠️ Google Sheets nicht verbunden – lokaler Modus</p>` : ''}
     ${!state.resendConfigured ? `<p class="gas-warning" style="margin-top:0.5rem">📧 Resend nicht konfiguriert – E-Mail-Versand deaktiviert</p>` : ''}
 
     <div class="filter-tabs">
@@ -1077,13 +1072,14 @@ const bindSettingsEvents = () => {
     pwCurrentEl.classList.remove('input-error');
     btn.disabled = true;
     try {
-      await api('/api/auth/change-password', {
+      const pwData = await api('/api/auth/change-password', {
         method: 'POST',
         body: JSON.stringify({
           currentPassword: pwCurrentEl.value,
           newPassword: newPw,
         }),
       });
+      if (pwData?.token) setToken(pwData.token); // alte Sessions sind widerrufen
       e.target.reset();
       pwCurrentEl.classList.remove('input-error');
       const pwErrEl = document.getElementById('pw-current-error');
