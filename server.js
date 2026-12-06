@@ -18,6 +18,7 @@ const PORT = Number(process.env.PORT || 3002);
 const ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || '').trim();
 
 const mailer = require('./lib/mailer');
+const Pricing = require('./pricing');
 const MAIL_FROM_NAME = String(process.env.MAIL_FROM_NAME || 'Hiasen Hof').trim();
 
 const parseBool = (value, fallback = false) => {
@@ -31,10 +32,12 @@ const DEFAULT_SETTINGS = {
   cc: '',
   bookingPhone: '+43 664 885 305 24',
   senderName: MAIL_FROM_NAME,
+  receiptHeader: 'Hiasen Hof am Thiersee',
+  receiptFooter: '',
 };
 
 // Nur diese Felder gehen an den Client / dürfen über die App geändert werden.
-const PUBLIC_SETTING_KEYS = ['bookingRecipientEmail', 'cc', 'bookingPhone', 'senderName'];
+const PUBLIC_SETTING_KEYS = ['bookingRecipientEmail', 'cc', 'bookingPhone', 'senderName', 'receiptHeader', 'receiptFooter'];
 
 const loadSettings = async () => {
   const stored = await repo.getSettings();
@@ -201,7 +204,48 @@ const normalizeGuest = (row) => ({
   paid: parseBool(row.paid),
   notes: String(row.notes || '').trim(),
   bookingId: String(row.bookingId || '').trim(),
+  extras: normalizeExtras(row.extras),
+  electricity: parseBool(row.electricity),
+  paidAmount: row.paidAmount === undefined || row.paidAmount === null || row.paidAmount === '' ? null : Number(row.paidAmount),
+  // Status: active (anwesend / eingecheckt) | checkedOut (abgereist, bleibt als Historie)
+  status: row.status === 'checkedOut' ? 'checkedOut' : 'active',
+  checkedOutAt: String(row.checkedOutAt || '').trim(),
+  // Bezahlung
+  price: row.price === undefined || row.price === null || row.price === '' ? null : Number(row.price),
+  paidAt: String(row.paidAt || '').trim(),
+  paymentMethod: String(row.paymentMethod || '').trim(),
+  // Gästeblatt (Meldegesetz)
+  ...pickMeldedaten(row),
 });
+
+// Felder des Gästeblatts (§ 10 MeldeG, Gästeverzeichnis): Name, Geburtsdatum,
+// Geschlecht, Staatsangehörigkeit, Herkunftsland, Adresse; bei Ausländern
+// zusätzlich Reisedokument. Mitreisende im Familienverbund: Name + Geburtsdatum.
+const normalizeExtras = (value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out = {};
+  Object.entries(value).forEach(([k, n]) => {
+    const key = String(k).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+    const q = Math.max(0, Math.min(20, Math.floor(Number(n) || 0)));
+    if (key && q > 0) out[key] = q;
+  });
+  return out;
+};
+
+const MELDE_FIELDS = ['birthDate', 'gender', 'nationality', 'street', 'zip', 'city', 'country', 'docType', 'docNumber', 'docIssueDate', 'docAuthority'];
+const normalizeCompanions = (value) => (Array.isArray(value) ? value : [])
+  .map((c) => ({ name: String(c?.name || '').trim().slice(0, 120), birthDate: normalizeDateOnly(c?.birthDate) }))
+  .filter((c) => c.name)
+  .slice(0, 30);
+const pickMeldedaten = (row) => {
+  const out = {};
+  for (const key of MELDE_FIELDS) {
+    const raw = String(row[key] ?? '').trim().slice(0, 200);
+    out[key] = key.endsWith('Date') ? normalizeDateOnly(raw) : raw;
+  }
+  out.companions = normalizeCompanions(row.companions);
+  return out;
+};
 
 const normalizeRequest = (row) => ({
   id: String(row.id || '').trim(),
@@ -225,18 +269,31 @@ const normalizeRequest = (row) => ({
   adults: Number(row.adults || 0),
   children: Number(row.children || 0),
   childrenAge: String(row.childrenAge || '').trim(),
+  extras: normalizeExtras(row.extras),
+  electricity: parseBool(row.electricity),
   estimatedTotal: String(row.estimatedTotal ?? '').trim(),
+  subject: String(row.subject || '').trim(),
   message: String(row.message || '').trim(),
+  source: String(row.source || '').trim(),
+  notes: String(row.notes || '').trim(),
   mail: normalizeMailStatus(row.mail),
+  lastReplyAt: String(row.lastReplyAt || row.repliedAt || '').trim(),
 });
 
-const loadGuests = async () => (await repo.listGuests()).map(normalizeGuest).filter((g) => g.id && g.name);
+const loadAllGuests = async () => (await repo.listGuests()).map(normalizeGuest).filter((g) => g.id && g.name);
+// Nur Gäste, die noch nicht ausgecheckt sind – belegen Stellplätze
+const loadGuests = async () => (await loadAllGuests()).filter((g) => g.status !== 'checkedOut');
 
-const loadBookingRequests = async () =>
+const loadInquiries = async () =>
   (await repo.listInquiries())
     .map(normalizeRequest)
-    .filter((r) => r.id && r.name && r.type !== 'contact')
+    .filter((r) => r.id && r.name)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+const loadBookingRequests = async () => (await loadInquiries()).filter((r) => r.type !== 'contact');
+
+const findPitch = (pitchList, zone, number) =>
+  pitchList.find((p) => p.zone === normalizePitchZone(zone) && p.number === Number(number));
 
 // ─── Stellplätze / Woche berechnen ────────────────────────────────────────────
 
@@ -380,10 +437,11 @@ const findGuestConflicts = async (guest) => {
   const pitch = pitchList.find((p) => sameKey(p.zone, p.number));
   if (pitch && pitch.baseStatus && pitch.baseStatus !== 'free') conflicts.push('dauerhaft gesperrt');
   guests
+    .filter((g) => g.id !== guest.id)
     .filter((g) => sameKey(g.stellplatzZone, g.stellplatznummer) && g.arrival && overlaps(guest.arrival, guest.departure, g.arrival, g.departure))
     .forEach((g) => conflicts.push(`Gast ${g.name} (${formatDateDisplay(g.arrival)}–${formatDateDisplay(g.departure)})`));
   openConfirmedRequests(requests, guests)
-    .filter((r) => r.id !== guest.bookingId && sameKey(r.preferredPitchZone, r.preferredPitchNumber) && r.arrival && r.departure)
+    .filter((r) => r.id !== guest.bookingId && r.id !== guest.excludeRequestId && sameKey(r.preferredPitchZone, r.preferredPitchNumber) && r.arrival && r.departure)
     .filter((r) => overlaps(guest.arrival, guest.departure, r.arrival, r.departure))
     .forEach((r) => conflicts.push(`Buchung ${r.name} (${formatDateDisplay(r.arrival)}–${formatDateDisplay(r.departure)})`));
   blocks
@@ -422,7 +480,15 @@ const normalizeMailStatus = (value) => {
   return value && typeof value === 'object' ? { notify: pick(value.notify), guest: pick(value.guest) } : null;
 };
 
-const buildEmailBody = (request, message) => [
+const buildEmailBody = (request, message) => (request.type === 'contact' ? [
+  `Guten Tag ${request.name},`,
+  '',
+  message,
+  '',
+  '─────────────────────────────────',
+  `Ihre Nachricht vom ${formatDateDisplay(String(request.createdAt || '').slice(0, 10))}:`,
+  request.message,
+] : [
   `Guten Tag ${request.name},`,
   '',
   message,
@@ -431,8 +497,8 @@ const buildEmailBody = (request, message) => [
   `Buchungsanfrage vom ${formatDateDisplay(String(request.createdAt || '').slice(0, 10))}`,
   `Anreise: ${formatDateDisplay(request.arrival)}`,
   `Abreise: ${formatDateDisplay(request.departure)}`,
-  `Wunschstellplatz: ${request.preferredPitch || '-'}`,
-].join('\n');
+  `Stellplatz: ${request.preferredPitch || '-'}`,
+]).join('\n');
 
 // ─── Express ──────────────────────────────────────────────────────────────────
 
@@ -497,18 +563,125 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
   }
 });
 
-// ─── App-Routen ───────────────────────────────────────────────────────────────
+// ─── Hilfen für Routen ──────────────────────────────────────────────────────
+
+const loadPrices = () => repo.listPrices().catch((error) => { console.error('Preise nicht ladbar', error); return []; });
+
+// Preis einer Buchung/eines Gastes serverseitig berechnen (nie vom Browser übernehmen)
+const priceFor = (entry, prices) => Pricing.calculate({
+  arrival: entry.arrival,
+  departure: entry.departure,
+  adults: entry.adults,
+  children: entry.children,
+  childrenAge: entry.childrenAge,
+  pitchTypes: entry.pitchTypes,
+  extras: entry.extras,
+  electricity: entry.electricity,
+  zone: entry.stellplatzZone || normalizePitchZone(entry.preferredPitchZone || entry.preferredPitch),
+  prices,
+});
+
+// Anfragen für die App anreichern: berechneter Preis + Konflikte bei neuen Buchungsanfragen
+const enrichRequests = async (requests, prices) => Promise.all(requests.map(async (r) => {
+  if (r.type === 'contact') return r;
+  const calc = priceFor(r, prices);
+  const extra = { calculatedTotal: calc.total, nights: calc.nights };
+  if (r.status === 'new' && r.preferredPitchZone && r.preferredPitchNumber && r.arrival && r.departure) {
+    extra.conflicts = await findGuestConflicts({
+      stellplatzZone: normalizePitchZone(r.preferredPitchZone),
+      stellplatznummer: r.preferredPitchNumber,
+      arrival: r.arrival,
+      departure: r.departure,
+      bookingId: r.id,
+    });
+  }
+  return { ...r, ...extra };
+}));
+
+const validDateRange = (arrival, departure) => Boolean(arrival && departure && departure > arrival);
+
+// Gast-Felder aus dem Request-Body übernehmen (für Anlegen und Bearbeiten)
+const guestFieldsFromBody = (body, { partial = false } = {}) => {
+  const out = {};
+  const has = (k) => !partial || body[k] !== undefined;
+  const str = (k, max = 200) => { if (has(k)) out[k] = String(body[k] ?? '').trim().slice(0, max); };
+  str('name', 120); str('email', 200); str('phone', 60); str('pitchTypes', 300); str('childrenAge', 60);
+  str('notes', 2000); str('paymentMethod', 40);
+  if (has('adults')) out.adults = Math.max(0, Math.min(50, Number(body.adults || 0)));
+  if (has('children')) out.children = Math.max(0, Math.min(50, Number(body.children || 0)));
+  if (has('arrival')) out.arrival = normalizeDateOnly(body.arrival);
+  if (has('departure')) out.departure = normalizeDateOnly(body.departure);
+  if (has('stellplatz')) {
+    out.stellplatzZone = normalizePitchZone(body.stellplatz);
+    out.stellplatz = out.stellplatzZone ? zoneLabelForZone(out.stellplatzZone) : '';
+  }
+  if (has('stellplatznummer')) out.stellplatznummer = Number(body.stellplatznummer || 0);
+  if (has('paid')) out.paid = parseBool(body.paid);
+  if (has('price')) out.price = body.price === '' || body.price === null || body.price === undefined ? null : Math.max(0, Number(body.price) || 0);
+  if (has('companions')) out.companions = normalizeCompanions(body.companions);
+  if (has('extras')) out.extras = normalizeExtras(body.extras);
+  if (has('electricity')) out.electricity = parseBool(body.electricity);
+  if (has('paidAmount')) out.paidAmount = body.paidAmount === '' || body.paidAmount === null || body.paidAmount === undefined ? null : Math.max(0, Number(body.paidAmount) || 0);
+  for (const key of MELDE_FIELDS) {
+    if (has(key)) out[key] = key.endsWith('Date') ? normalizeDateOnly(body[key]) : String(body[key] ?? '').trim().slice(0, 200);
+  }
+  return out;
+};
+
+// Belegung eines Stellplatzes prüfen: existiert er, Daten gültig, Überschneidungen
+const checkPlacement = async (guest, { force, allowFuture = true } = {}) => {
+  const pitchList = await loadPitches();
+  const pitch = findPitch(pitchList, guest.stellplatzZone, guest.stellplatznummer);
+  if (!pitch) return { status: 400, error: `${guest.stellplatz || 'Stellplatz'} ${guest.stellplatznummer || ''} gibt es nicht.`.trim() };
+  if (!validDateRange(guest.arrival, guest.departure)) return { status: 400, error: 'Abreise muss nach der Anreise liegen.' };
+  if (force) return null;
+  // Alle Warnungen gesammelt melden – "Trotzdem" übergeht dann bewusst alle
+  const warnings = [];
+  const conflicts = await findGuestConflicts(guest);
+  if (conflicts.length > 0) warnings.push(`${pitch.zoneLabel} ${pitch.number} ist im Zeitraum bereits vergeben: ${conflicts.join(', ')}.`);
+  if (!allowFuture && guest.arrival > todayString()) warnings.push(`Die Anreise ist erst am ${formatDateDisplay(guest.arrival)} – Einchecken normalerweise erst am Anreisetag.`);
+  return warnings.length ? { status: 409, conflict: true, error: warnings.join(' ') } : null;
+};
+
+const sendProblem = (res, problem) => res.status(problem.status).json({ error: problem.error, conflict: Boolean(problem.conflict) });
+
+// Belegungsplan: je Stellplatz die Einträge im Zeitraum [from, to)
+const buildOccupancy = (pitchList, guests, requests, blocks, from, to) => {
+  const open = openConfirmedRequests(requests, guests);
+  const rows = pitchList.map((p) => ({ id: p.id, zone: p.zone, zoneLabel: p.zoneLabel, number: p.number, baseStatus: p.baseStatus, entries: [] }));
+  const byKey = new Map(rows.map((r) => [`${r.zone}:${r.number}`, r]));
+  const push = (zone, number, entry) => {
+    const row = byKey.get(`${normalizePitchZone(zone)}:${Number(number)}`);
+    if (!row) return;
+    if (!overlaps(from, to, entry.from, entry.to)) return;
+    row.entries.push(entry);
+  };
+  guests.forEach((g) => push(g.stellplatzZone, g.stellplatznummer, {
+    type: 'guest', id: g.id, name: g.name, from: g.arrival, to: g.departure, paid: g.paid,
+  }));
+  open.forEach((r) => push(r.preferredPitchZone, r.preferredPitchNumber, {
+    type: 'booking', id: r.id, name: r.name, from: r.arrival, to: r.departure,
+  }));
+  blocks.forEach((b) => {
+    const bFrom = b.from || b.to || '0000-01-01';
+    let bTo = b.to || b.from || '9999-12-31';
+    if (b.from && (!b.to || b.to <= b.from)) bTo = addDaysToDateString(b.from, 1);
+    push(b.zone, b.number, { type: 'block', id: b.id, name: b.note || 'Gesperrt', from: bFrom, to: bTo });
+  });
+  return rows;
+};
+
+// ─── App-Routen ──────────────────────────────────────────────────────────────
 
 app.get('/api/app/bootstrap', requireAuth, asyncRoute(async (_req, res) => {
-  const [pitchList, guests, requests, settings, blocks, prices] = await Promise.all([
-    loadPitches(), loadGuests(), loadBookingRequests(), loadSettings(), loadBlocks(),
-    // Preise sind nur für die Schätzung nötig – ein Fehler darf die App nicht blockieren.
-    repo.listPrices().catch((error) => { console.error('Preise nicht ladbar', error); return []; }),
+  const [pitchList, guests, inquiries, settings, blocks, prices] = await Promise.all([
+    loadPitches(), loadGuests(), loadInquiries(), loadSettings(), loadBlocks(), loadPrices(),
   ]);
+  const requests = inquiries.filter((r) => r.type !== 'contact');
   const today = todayString();
   res.json({
-    guests,
-    requests,
+    guests: guests.map((g) => ({ ...g, calculatedPrice: priceFor(g, prices).total })),
+    requests: await enrichRequests(inquiries, prices),
     prices,
     pitches: computePitches(pitchList, guests, requests, blocks, today),
     weekData: computeWeekData(pitchList, guests, requests, blocks, today),
@@ -531,46 +704,45 @@ app.get('/api/app/week', requireAuth, asyncRoute(async (req, res) => {
   res.json({ weekData: computeWeekData(pitchList, guests, requests, blocks, fromDate), weekFrom: fromDate });
 }));
 
+// Belegungsplan (Plätze × Tage)
+app.get('/api/app/occupancy', requireAuth, asyncRoute(async (req, res) => {
+  const from = normalizeDateOnly(req.query.from) || todayString();
+  const days = Math.max(1, Math.min(62, Number(req.query.days) || 14));
+  const to = addDaysToDateString(from, days);
+  const [pitchList, guests, requests, blocks] = await Promise.all([loadPitches(), loadGuests(), loadBookingRequests(), loadBlocks()]);
+  res.json({ from, to, days, pitches: buildOccupancy(pitchList, guests, requests, blocks, from, to) });
+}));
+
 // Gast einchecken (aus Buchung ODER manuell)
 app.post('/api/app/guests', requireAuth, asyncRoute(async (req, res) => {
   const body = req.body || {};
-  const zone = normalizePitchZone(body.stellplatz);
+  const now = new Date();
   const guest = {
+    paid: false, price: null, companions: [],
+    ...guestFieldsFromBody(body),
     id: crypto.randomUUID(),
-    checkedInAt: new Date().toLocaleString('de-AT', { timeZone: 'Europe/Vienna', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
-    createdAt: new Date().toISOString(),
-    name: String(body.name || '').trim(),
-    email: String(body.email || '').trim(),
-    phone: String(body.phone || '').trim(),
-    stellplatz: zone ? zoneLabelForZone(zone) : '',
-    stellplatzZone: zone,
-    stellplatznummer: Number(body.stellplatznummer || 0),
-    arrival: normalizeDateOnly(body.arrival) || todayString(),
-    departure: normalizeDateOnly(body.departure) || '',
-    pitchTypes: String(body.pitchTypes || '').trim(),
-    adults: Number(body.adults || 0),
-    children: Number(body.children || 0),
-    childrenAge: String(body.childrenAge || '').trim(),
-    paid: parseBool(body.paid),
-    notes: String(body.notes || '').trim(),
+    status: 'active',
+    checkedInAt: now.toLocaleString('de-AT', { timeZone: 'Europe/Vienna', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+    createdAt: now.toISOString(),
     bookingId: String(body.bookingId || '').trim(),
   };
-
-  if (!guest.name) return res.status(400).json({ error: 'Name ist erforderlich.' });
-  if (!guest.stellplatz || !guest.stellplatznummer) return res.status(400).json({ error: 'Stellplatz ist erforderlich.' });
-  if (!guest.departure) return res.status(400).json({ error: 'Abreise ist erforderlich.' });
-  if (guest.departure <= guest.arrival) return res.status(400).json({ error: 'Abreise muss nach der Anreise liegen.' });
-
-  // Doppelbelegung verhindern (mit force=true bewusst übergehbar)
-  if (!body.force) {
-    const conflicts = await findGuestConflicts(guest);
-    if (conflicts.length > 0) {
-      return res.status(409).json({ error: `${guest.stellplatz} ${guest.stellplatznummer} ist im Zeitraum bereits vergeben: ${conflicts.join(', ')}.`, conflict: true });
-    }
+  guest.arrival = guest.arrival || todayString();
+  const prices = await loadPrices();
+  if (Object.keys(guest.extras || {}).length) guest.pitchTypes = Pricing.describeExtras(guest.extras, prices);
+  if (guest.paid) {
+    guest.paidAt = now.toISOString();
+    if (guest.paidAmount === null || guest.paidAmount === undefined) guest.paidAmount = guest.price ?? priceFor(guest, prices).total;
   }
 
-  const zoneLabel = (await loadPitches()).find((p) => p.zone === zone)?.zoneLabel;
-  if (zoneLabel) guest.stellplatz = zoneLabel;
+  if (!guest.name) return res.status(400).json({ error: 'Name ist erforderlich.' });
+  if (!guest.stellplatzZone || !guest.stellplatznummer) return res.status(400).json({ error: 'Stellplatz ist erforderlich.' });
+  if (!guest.departure) return res.status(400).json({ error: 'Abreise ist erforderlich.' });
+
+  const problem = await checkPlacement(guest, { force: body.force, allowFuture: false });
+  if (problem) return sendProblem(res, problem);
+
+  const pitch = findPitch(await loadPitches(), guest.stellplatzZone, guest.stellplatznummer);
+  if (pitch?.zoneLabel) guest.stellplatz = pitch.zoneLabel;
 
   await repo.createGuest(guest);
   // Eingecheckte Buchung ist erledigt → nicht mehr "Ankommend", keine Reservierung mehr
@@ -578,22 +750,167 @@ app.post('/api/app/guests', requireAuth, asyncRoute(async (req, res) => {
   res.status(201).json({ guest: normalizeGuest(guest) });
 }));
 
-// Gast aktualisieren (Bezahlt-Status, Bemerkungen)
+// Gast bearbeiten (alle Felder; Platz/Zeitraum mit Konfliktprüfung)
 app.patch('/api/app/guests/:id', requireAuth, asyncRoute(async (req, res) => {
   const body = req.body || {};
-  const updates = {};
-  if (body.paid !== undefined) updates.paid = parseBool(body.paid);
-  if (body.notes !== undefined) updates.notes = String(body.notes).trim();
+  const current = (await loadAllGuests()).find((g) => g.id === req.params.id);
+  if (!current) return res.status(404).json({ error: 'Gast nicht gefunden.' });
+  const updates = guestFieldsFromBody(body, { partial: true });
   if (Object.keys(updates).length === 0) return res.status(400).json({ error: 'Keine Änderungen.' });
-  const ok = await repo.updateGuest(req.params.id, updates);
+  if (updates.name !== undefined && !updates.name) return res.status(400).json({ error: 'Name ist erforderlich.' });
+
+  const next = { ...current, ...updates };
+  const placementChanged = ['stellplatzZone', 'stellplatznummer', 'arrival', 'departure']
+    .some((k) => updates[k] !== undefined && updates[k] !== current[k]);
+  if (placementChanged && next.status !== 'checkedOut') {
+    const problem = await checkPlacement(next, { force: body.force });
+    if (problem) return sendProblem(res, problem);
+    const pitch = findPitch(await loadPitches(), next.stellplatzZone, next.stellplatznummer);
+    if (pitch?.zoneLabel) updates.stellplatz = pitch.zoneLabel;
+  }
+  const prices = await loadPrices();
+  if (updates.extras) updates.pitchTypes = Pricing.describeExtras(updates.extras, prices);
+  // Bezahlt: Betrag festhalten, damit spätere Änderungen (Verlängerung, frühere Abreise)
+  // als Rest bzw. Guthaben sichtbar werden
+  if (updates.paid === true && (!current.paid || updates.paidAmount === undefined)) {
+    if (!current.paid) updates.paidAt = new Date().toISOString();
+    if (updates.paidAmount === undefined || updates.paidAmount === null) {
+      const merged = { ...current, ...updates };
+      updates.paidAmount = merged.price ?? priceFor(merged, prices).total;
+    }
+  }
+  if (updates.paid === false) { updates.paidAt = ''; updates.paidAmount = null; }
+
+  const ok = await repo.updateGuest(req.params.id, { ...updates, updatedAt: new Date().toISOString() });
   if (!ok) return res.status(404).json({ error: 'Gast nicht gefunden.' });
-  res.json({ ok: true });
+  const saved = normalizeGuest({ ...current, ...updates });
+  res.json({ ok: true, guest: { ...saved, calculatedPrice: priceFor(saved, prices).total } });
 }));
 
-// Gast auschecken
+// Auschecken: Gast bleibt als Historie (Gästeverzeichnis, Ortstaxe), Platz wird frei.
+// Frühere Abreise → Abreisedatum wird auf heute gesetzt.
+app.post('/api/app/guests/:id/checkout', requireAuth, asyncRoute(async (req, res) => {
+  const current = (await loadAllGuests()).find((g) => g.id === req.params.id);
+  if (!current) return res.status(404).json({ error: 'Gast nicht gefunden.' });
+  if (current.status === 'checkedOut') return res.json({ ok: true });
+  const today = todayString();
+  const updates = { status: 'checkedOut', checkedOutAt: new Date().toISOString() };
+  if (current.departure > today) updates.departure = current.arrival < today ? today : addDaysToDateString(current.arrival, 1);
+  await repo.updateGuest(req.params.id, updates);
+  const after = { ...current, ...updates };
+  const price = after.price ?? priceFor(after, await loadPrices()).total;
+  const balance = Pricing.round2(price - (after.paid ? Number(after.paidAmount ?? price) : 0));
+  res.json({ ok: true, price, balance });
+}));
+
+// Gast endgültig löschen (nur für Fehleingaben – normal: Auschecken)
 app.delete('/api/app/guests/:id', requireAuth, asyncRoute(async (req, res) => {
   await repo.deleteGuest(req.params.id);
   res.json({ ok: true });
+}));
+
+// Gäste-Historie (ausgecheckt), optional Suche
+app.get('/api/app/guests/history', requireAuth, asyncRoute(async (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const prices = await loadPrices();
+  const list = (await loadAllGuests())
+    .filter((g) => g.status === 'checkedOut')
+    .filter((g) => !q || `${g.name} ${g.email} ${g.phone} ${g.stellplatz} ${g.stellplatznummer} ${g.city}`.toLowerCase().includes(q))
+    .sort((a, b) => b.departure.localeCompare(a.departure))
+    .slice(0, 200)
+    .map((g) => ({ ...g, calculatedPrice: priceFor(g, prices).total }));
+  res.json({ guests: list });
+}));
+
+// Ortstaxe (Aufenthaltsabgabe Tirol): Nächtigungen je Monat.
+// Befreit: Personen bis Ende des Kalenderjahres, in dem sie 15 werden (nur mit Geburtsdatum
+// nachweisbar). Ohne Geburtsdaten zählen die angegebenen Erwachsenen.
+const taxablePersons = (guest, year) => {
+  const people = [{ birthDate: guest.birthDate }, ...(guest.companions || [])].filter((p) => p.birthDate);
+  const knownTaxable = people.filter((p) => year - Number(p.birthDate.slice(0, 4)) > 15).length;
+  const headcount = (guest.adults || 0) + (guest.children || 0);
+  // Alle Personen mit Geburtsdatum erfasst → exakt; sonst mindestens die Erwachsenen
+  if (people.length > 0 && people.length >= headcount) return knownTaxable;
+  return Math.max(knownTaxable, guest.adults || 1);
+};
+
+app.get('/api/app/reports/tourist-tax', requireAuth, asyncRoute(async (req, res) => {
+  const month = /^\d{4}-\d{2}$/.test(String(req.query.month || '')) ? String(req.query.month) : todayString().slice(0, 7);
+  const from = `${month}-01`;
+  const [y, m] = month.split('-').map(Number);
+  const to = `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}-01`;
+  const [guests, prices] = await Promise.all([loadAllGuests(), loadPrices()]);
+  // Satz = Summe aller aktiven Positionen mit Markierung „Ortstaxe“ (Standard: touristTaxAdult)
+  const rate = Pricing.round2(Pricing.normalizePrices(prices.length ? prices : [{ key: 'touristTaxAdult', amount: Pricing.DEFAULT_PRICES.touristTaxAdult }])
+    .filter((p) => p.active && p.touristTax).reduce((s, p) => s + p.amount, 0));
+  const rows = guests
+    .filter((g) => g.arrival && g.departure && overlaps(from, to, g.arrival, g.departure))
+    .map((g) => {
+      const start = g.arrival > from ? g.arrival : from;
+      const end = g.departure < to ? g.departure : to;
+      const nights = Pricing.nightsBetween(start, end);
+      const persons = taxablePersons(g, y);
+      return {
+        id: g.id, name: g.name, stellplatz: `${g.stellplatz} ${g.stellplatznummer}`,
+        arrival: g.arrival, departure: g.departure, nationality: g.nationality, country: g.country,
+        nights, persons, personNights: nights * persons, amount: Pricing.round2(nights * persons * rate),
+        status: g.status, missingMeldedaten: !g.birthDate || !g.nationality || !g.street,
+      };
+    })
+    .filter((r) => r.nights > 0)
+    .sort((a, b) => a.arrival.localeCompare(b.arrival));
+  const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
+  res.json({ month, rate, rows, totals: { personNights: sum('personNights'), amount: Pricing.round2(sum('amount')), guests: rows.length } });
+}));
+
+// Preise mit Regeln bearbeiten (einzige Stelle; Website liest dieselbe Collection)
+app.put('/api/app/prices', requireAuth, asyncRoute(async (req, res) => {
+  const { prices, errors } = Pricing.sanitizePrices((req.body || {}).prices);
+  if (errors.length) return res.status(400).json({ error: errors.join(' '), errors });
+  if (!prices.length) return res.status(400).json({ error: 'Mindestens eine Preisposition ist nötig.' });
+  await repo.replacePrices(prices);
+  res.json({ ok: true, prices: await loadPrices() });
+}));
+
+// Reservierung direkt in der App anlegen (z. B. telefonische Buchung) → gilt als bestätigt
+app.post('/api/app/bookings', requireAuth, asyncRoute(async (req, res) => {
+  const body = req.body || {};
+  const fields = guestFieldsFromBody(body);
+  const booking = {
+    id: crypto.randomUUID(),
+    type: 'booking',
+    status: 'confirmed',
+    source: 'app',
+    createdAt: new Date().toISOString(),
+    name: fields.name,
+    email: fields.email,
+    phone: fields.phone,
+    arrival: fields.arrival,
+    departure: fields.departure,
+    adults: fields.adults,
+    children: fields.children,
+    childrenAge: fields.childrenAge,
+    pitchTypes: String(fields.pitchTypes || '').split(',').map((s) => s.trim()).filter(Boolean),
+    extras: fields.extras || {},
+    electricity: Boolean(fields.electricity),
+    preferredPitchZone: fields.stellplatz,
+    preferredPitchNumber: fields.stellplatznummer,
+    preferredPitch: fields.stellplatz ? `${fields.stellplatz}, Stellplatz ${fields.stellplatznummer}` : '',
+    notes: fields.notes,
+    message: '',
+  };
+  if (Object.keys(booking.extras).length) {
+    booking.pitchTypes = Pricing.describeExtras(booking.extras, await loadPrices()).split(', ').filter(Boolean);
+  }
+  if (!booking.name) return res.status(400).json({ error: 'Name ist erforderlich.' });
+  if (!booking.preferredPitchZone || !booking.preferredPitchNumber) return res.status(400).json({ error: 'Stellplatz ist erforderlich.' });
+  const problem = await checkPlacement({
+    stellplatz: booking.preferredPitchZone, stellplatzZone: fields.stellplatzZone, stellplatznummer: booking.preferredPitchNumber,
+    arrival: booking.arrival, departure: booking.departure,
+  }, { force: body.force });
+  if (problem) return sendProblem(res, problem);
+  await repo.createInquiry(booking);
+  res.status(201).json({ request: normalizeRequest(booking) });
 }));
 
 // Anfrage-Status setzen
@@ -605,46 +922,63 @@ app.patch('/api/app/requests/:id/status', requireAuth, asyncRoute(async (req, re
   res.json({ ok: true });
 }));
 
-// Anfrage beantworten (+ optional bestätigen/absagen)
+// Anfrage beantworten (+ optional bestätigen/absagen).
+// Bestätigen: Stellplatz Pflicht (aus Wunsch oder pitchZone/pitchNumber im Body).
+// sendMail=false → nur Status setzen (z. B. telefonisch bestätigt).
 app.post('/api/app/requests/:id/reply', requireAuth, asyncRoute(async (req, res) => {
-  const { message, action } = req.body || {};
-  if (!String(message || '').trim()) return res.status(400).json({ error: 'Nachricht darf nicht leer sein.' });
+  const body = req.body || {};
+  const { action } = body;
+  const sendMail = body.sendMail !== false;
+  const message = String(body.message || '').trim();
+  if (sendMail && !message) return res.status(400).json({ error: 'Nachricht darf nicht leer sein.' });
+  if (!sendMail && !['confirm', 'cancel'].includes(action)) return res.status(400).json({ error: 'Ohne E-Mail nur Bestätigen oder Absagen möglich.' });
 
   // Empfänger immer aus der Datenbank – nie aus dem Request-Body
   const stored = await repo.getInquiry(req.params.id);
   if (!stored) return res.status(404).json({ error: 'Anfrage nicht gefunden.' });
   const request = normalizeRequest(stored);
-  if (!request.email) return res.status(400).json({ error: 'Keine E-Mail-Adresse vorhanden.' });
+  if (sendMail && !request.email) return res.status(400).json({ error: 'Keine E-Mail-Adresse vorhanden.' });
+  const isContact = request.type === 'contact';
+  if (isContact && action === 'confirm') return res.status(400).json({ error: 'Kontaktanfragen können nicht bestätigt werden.' });
 
-  // Bestätigen: Doppelbuchung verhindern (mit force=true bewusst übergehbar)
-  if (action === 'confirm' && !req.body.force && request.preferredPitchZone && request.preferredPitchNumber && request.arrival && request.departure) {
-    const conflicts = await findGuestConflicts({
-      stellplatzZone: normalizePitchZone(request.preferredPitchZone),
-      stellplatznummer: request.preferredPitchNumber,
-      arrival: request.arrival,
-      departure: request.departure,
-      bookingId: request.id,
-    });
-    if (conflicts.length > 0) {
-      return res.status(409).json({ error: `${request.preferredPitch || 'Stellplatz'} ist im Zeitraum bereits vergeben: ${conflicts.join(', ')}.`, conflict: true });
-    }
+  const updates = {};
+  if (action === 'confirm') {
+    const zone = normalizePitchZone(body.pitchZone || request.preferredPitchZone);
+    const number = Number(body.pitchNumber || request.preferredPitchNumber || 0);
+    if (!zone || !number) return res.status(400).json({ error: 'Zum Bestätigen bitte einen Stellplatz wählen.' });
+    if (!validDateRange(request.arrival, request.departure)) return res.status(400).json({ error: 'An- und Abreise fehlen oder sind ungültig.' });
+    const problem = await checkPlacement({
+      stellplatz: zoneLabelForZone(zone), stellplatzZone: zone, stellplatznummer: number,
+      arrival: request.arrival, departure: request.departure, bookingId: request.id,
+    }, { force: body.force });
+    if (problem) return sendProblem(res, problem);
+    const pitch = findPitch(await loadPitches(), zone, number);
+    updates.preferredPitchZone = pitch?.zoneLabel || zoneLabelForZone(zone);
+    updates.preferredPitchNumber = number;
+    updates.preferredPitch = `${updates.preferredPitchZone}, Stellplatz ${number}`;
+    Object.assign(request, updates);
   }
 
-  const subject = action === 'confirm'
-    ? 'Buchungsbestätigung – Hiasen Hof am Thiersee'
-    : action === 'cancel'
-      ? 'Absage Ihrer Buchungsanfrage – Hiasen Hof am Thiersee'
-      : 'Antwort auf Ihre Buchungsanfrage – Hiasen Hof am Thiersee';
+  if (sendMail) {
+    const subject = isContact
+      ? `Re: ${request.subject || 'Ihre Nachricht'} – Hiasen Hof am Thiersee`
+      : action === 'confirm'
+        ? 'Buchungsbestätigung – Hiasen Hof am Thiersee'
+        : action === 'cancel'
+          ? 'Absage Ihrer Buchungsanfrage – Hiasen Hof am Thiersee'
+          : 'Antwort auf Ihre Buchungsanfrage – Hiasen Hof am Thiersee';
+    const settings = await loadSettings();
+    await sendReplyEmail({ to: request.email, subject, text: buildEmailBody(request, message) }, settings);
+    updates.lastReplyAt = new Date().toISOString();
+  }
 
-  const settings = await loadSettings();
-  await sendReplyEmail({ to: request.email, subject, text: buildEmailBody(request, String(message).trim()) }, settings);
-
-  const updates = { lastReplyAt: new Date().toISOString() };
-  if (action === 'confirm') updates.status = 'confirmed';
+  if (action === 'confirm') { updates.status = 'confirmed'; updates.confirmedAt = new Date().toISOString(); }
   if (action === 'cancel') updates.status = 'cancelled';
+  if (isContact && action === 'done') updates.status = 'done';
+  if (isContact && sendMail && !updates.status) updates.status = 'done';
   await repo.updateInquiry(req.params.id, updates);
 
-  res.json({ ok: true });
+  res.json({ ok: true, request: normalizeRequest({ ...stored, ...updates }) });
 }));
 
 // Anfrage löschen
@@ -666,7 +1000,7 @@ app.patch('/api/app/settings', requireAuth, asyncRoute(async (req, res) => {
 
 // Statische Dateien + SPA-Fallback (nur GET auf Nicht-API-Pfade)
 // Nur die Frontend-Dateien ausliefern – nie server.js, lib/, node_modules, package.json …
-const PUBLIC_FILES = ['app.js', 'styles.css', 'sw.js', 'manifest.json', 'index.html'];
+const PUBLIC_FILES = ['app.js', 'pricing.js', 'styles.css', 'sw.js', 'manifest.json', 'index.html'];
 PUBLIC_FILES.forEach((file) => {
   app.get(`/${file}`, (_req, res) => {
     if (file === 'sw.js' || file === 'index.html') res.setHeader('Cache-Control', 'no-cache');
