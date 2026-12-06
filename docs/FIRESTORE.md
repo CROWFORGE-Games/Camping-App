@@ -33,6 +33,9 @@ Die Datenbank `(default)` im Projekt wird **mit anderen Projekten geteilt**. Des
 | `private/vapid` | VAPID-Schlüssel für Web Push (nur Server). | Website |
 
 Belegung eines Stellplatzes = Gast (`occupied`) + bestätigte Buchung (`reserved`) + Sperre.
+Beim Einchecken aus einer Buchung setzt die App die Anfrage auf `done` (der Gast mit `bookingId`
+ersetzt die Reservierung). Bestätigen und Einchecken prüfen Überschneidungen und liefern `409`,
+wenn der Platz im Zeitraum vergeben ist; mit `force: true` kann bewusst übersteuert werden.
 Es gibt keine separat gepflegte „Spots“-Liste mehr, die auseinanderlaufen kann.
 
 Bild-Uploads der Website liegen im Cloud-Storage-Bucket (`STORAGE_BUCKET`) unter `uploads/`

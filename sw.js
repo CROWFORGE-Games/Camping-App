@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'hiasen-hof-v3';
+const CACHE_NAME = 'hiasen-hof-v4';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -40,7 +40,7 @@ self.addEventListener('fetch', (event) => {
           caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
         }
         return response;
-      });
+      }).catch(() => cached || Response.error());
       return cached || networkFetch;
     })
   );

@@ -508,6 +508,7 @@ a.btn-icon { text-decoration: none; }
 .status-dot.free     { background: #52b788; }
 .status-dot.occupied { background: var(--red); }
 .status-dot.reserved { background: var(--sand); }
+.status-dot.blocked  { background: #8d8d8d; }
 
 /* ─── Buttons ────────────────────────────────────────────────────────────── */
 .btn {
