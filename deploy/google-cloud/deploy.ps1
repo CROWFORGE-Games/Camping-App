@@ -43,6 +43,8 @@ $envVars = @(
   "RESEND_FROM_EMAIL=$ResendFromEmail",
   "RESEND_FROM_NAME=$ResendFromName"
 )
+# Leere Werte nicht setzen, sonst würden bestehende Werte (z. B. RESEND_FROM_EMAIL) überschrieben.
+$envVars = @($envVars | Where-Object { $_ -notmatch '=$' })
 
 $deployArgs = @(
   "run", "deploy", $ServiceName,
@@ -52,7 +54,7 @@ $deployArgs = @(
   "--allow-unauthenticated",
   "--port", "8080",
   "--max-instances", "3",
-  "--update-env-vars", ("^@^" + ($envVars -join "@"))
+  "--update-env-vars", ($envVars -join ",")
 )
 if ($ResendApiKeySecret) {
   gcloud secrets add-iam-policy-binding $ResendApiKeySecret --member="serviceAccount:$ServiceAccountEmail" --role="roles/secretmanager.secretAccessor" | Out-Null
@@ -60,4 +62,7 @@ if ($ResendApiKeySecret) {
 }
 
 & gcloud @deployArgs
+if ($LASTEXITCODE -ne 0) {
+  throw "gcloud run deploy fehlgeschlagen (Exit-Code $LASTEXITCODE)."
+}
 Write-Host "Deployment abgeschlossen."
