@@ -37,19 +37,19 @@ foreach ($role in @("roles/datastore.user", "roles/firebaseauth.admin")) {
 }
 
 # Nur diese Variablen setzen/aktualisieren – bereits gesetzte (z. B. SMTP_PASS) bleiben erhalten.
-$envVars = @(
-  "NODE_ENV=production",
-  "FIREBASE_PROJECT_ID=$ProjectId",
-  "FIRESTORE_DATABASE_ID=$FirestoreDatabaseId",
-  "FIREBASE_WEB_API_KEY=$FirebaseWebApiKey",
-  "ADMIN_EMAIL=$AdminEmail",
-  "SMTP_HOST=$SmtpHost",
-  "SMTP_PORT=$SmtpPort",
-  "SMTP_USER=$SmtpUser",
-  "MAIL_FROM_NAME=$MailFromName"
-)
+$envVars = [ordered]@{
+  NODE_ENV = "production"
+  FIREBASE_PROJECT_ID = "$ProjectId"
+  FIRESTORE_DATABASE_ID = "$FirestoreDatabaseId"
+  FIREBASE_WEB_API_KEY = "$FirebaseWebApiKey"
+  ADMIN_EMAIL = "$AdminEmail"
+  SMTP_HOST = "$SmtpHost"
+  SMTP_PORT = "$SmtpPort"
+  SMTP_USER = "$SmtpUser"
+  MAIL_FROM_NAME = "$MailFromName"
+}
 # Leere Werte nicht setzen, sonst würden bestehende Werte (z. B. SMTP_HOST) überschrieben.
-$envVars = @($envVars | Where-Object { $_ -notmatch '=$' })
+foreach ($key in @($envVars.Keys)) { if ([string]::IsNullOrEmpty($envVars[$key])) { $envVars.Remove($key) } }
 
 $deployArgs = @(
   "run", "deploy", $ServiceName,
@@ -58,16 +58,32 @@ $deployArgs = @(
   "--service-account", $ServiceAccountEmail,
   "--allow-unauthenticated",
   "--port", "8080",
-  "--max-instances", "3",
-  "--update-env-vars", ($envVars -join ","),
-  # Alte Resend-Konfiguration entfernen
-  "--remove-env-vars", "RESEND_FROM_EMAIL,RESEND_FROM_NAME",
-  "--remove-secrets", "RESEND_API_KEY"
+  "--max-instances", "3"
 )
+
+# Listen- und Map-Flags über eine YAML-Datei an gcloud übergeben (--flags-file):
+# gcloud.cmd zerlegt unter Windows PowerShell 5.1 Argumente an Kommas.
+$yamlQuote = { param($v) "'" + ([string]$v).Replace("'", "''") + "'" }
+$flags = [ordered]@{}
+$flags["--update-env-vars"] = $envVars
+# Alte Resend-Konfiguration entfernen (RESEND_API_KEY war eine normale Env-Variable)
+$flags["--remove-env-vars"] = @("RESEND_API_KEY", "RESEND_FROM_EMAIL", "RESEND_FROM_NAME")
 if ($SmtpPasswordSecret) {
   gcloud secrets add-iam-policy-binding $SmtpPasswordSecret --member="serviceAccount:$ServiceAccountEmail" --role="roles/secretmanager.secretAccessor" | Out-Null
-  $deployArgs += @("--update-secrets", "SMTP_PASS=$($SmtpPasswordSecret):latest")
+  $flags["--update-secrets"] = [ordered]@{ SMTP_PASS = "$($SmtpPasswordSecret):latest" }
 }
+$yaml = foreach ($flag in $flags.Keys) {
+  $value = $flags[$flag]
+  "${flag}:"
+  if ($value -is [System.Collections.IDictionary]) {
+    foreach ($k in $value.Keys) { "  ${k}: $(& $yamlQuote $value[$k])" }
+  } else {
+    foreach ($item in $value) { "  - $(& $yamlQuote $item)" }
+  }
+}
+$flagsFile = Join-Path ([System.IO.Path]::GetTempPath()) "$ServiceName-deploy-flags.yaml"
+[System.IO.File]::WriteAllLines($flagsFile, [string[]]$yaml)
+$deployArgs += @("--flags-file", $flagsFile)
 
 & gcloud @deployArgs
 if ($LASTEXITCODE -ne 0) {
