@@ -501,7 +501,9 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
 
 app.get('/api/app/bootstrap', requireAuth, asyncRoute(async (_req, res) => {
   const [pitchList, guests, requests, settings, blocks, prices] = await Promise.all([
-    loadPitches(), loadGuests(), loadBookingRequests(), loadSettings(), loadBlocks(), repo.listPrices(),
+    loadPitches(), loadGuests(), loadBookingRequests(), loadSettings(), loadBlocks(),
+    // Preise sind nur für die Schätzung nötig – ein Fehler darf die App nicht blockieren.
+    repo.listPrices().catch((error) => { console.error('Preise nicht ladbar', error); return []; }),
   ]);
   const today = todayString();
   res.json({
