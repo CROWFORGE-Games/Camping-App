@@ -54,7 +54,12 @@ export FIREBASE_PROJECT_ID=crowforge-platform
    gcloud firestore databases update --database="(default)" --enable-pitr --delete-protection --project crowforge-platform
    gcloud firestore backups schedules create --database="(default)" --recurrence=daily --retention=7d --project crowforge-platform
    ```
-1. **Firebase Authentication aktivieren** (Konsole → Authentication → E-Mail/Passwort).
+1. **Firebase aktivieren und Auth einschalten:** In der Cloud-Konsole bei Firestore auf „Enable Firebase“
+   klicken (bzw. console.firebase.google.com → Projekt hinzufügen → bestehendes Projekt `crowforge-platform`
+   wählen). Das fügt nur Firebase-Dienste hinzu; Firestore-Daten und die bestehenden Rules (deny-all)
+   bleiben unverändert, Rules ändern sich erst beim Veröffentlichen/Deployen. Danach in der Firebase-Konsole
+   Authentication → Sign-in method → E-Mail/Passwort aktivieren. Den Web-API-Key (`FIREBASE_WEB_API_KEY`)
+   findest du unter Projekteinstellungen → Allgemein. In der Firebase-Konsole die Rules nicht anfassen.
 2. **Admin anlegen:** `npm run create-admin -- admin@deine-domain.at` (Passwort wird abgefragt).
 3. **Rules prüfen (nicht deployen):** sicherstellen, dass die bestehenden Rules `camping_*` nicht für Clients öffnen.
 4. **Migration testen (Dry-Run):**
