@@ -44,10 +44,16 @@ Voraussetzung: `gcloud` mit eigenem Login, keine Service-Account-Keys.
 
 ```bash
 gcloud auth application-default login
-export FIREBASE_PROJECT_ID=<projekt-id>
+export FIREBASE_PROJECT_ID=crowforge-platform
 # FIRESTORE_DATABASE_ID nicht setzen → (default)
 ```
 
+0. **Absichern (geteilte DB!):** Point-in-time recovery und Delete protection einschalten,
+   täglichen Backup-Plan anlegen:
+   ```bash
+   gcloud firestore databases update --database="(default)" --enable-pitr --delete-protection --project crowforge-platform
+   gcloud firestore backups schedules create --database="(default)" --recurrence=daily --retention=7d --project crowforge-platform
+   ```
 1. **Firebase Authentication aktivieren** (Konsole → Authentication → E-Mail/Passwort).
 2. **Admin anlegen:** `npm run create-admin -- admin@deine-domain.at` (Passwort wird abgefragt).
 3. **Rules prüfen (nicht deployen):** sicherstellen, dass die bestehenden Rules `camping_*` nicht für Clients öffnen.
