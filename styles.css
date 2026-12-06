@@ -1209,31 +1209,5 @@ button.chip { cursor: pointer; }
 .qty-row { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.35rem 0.5rem; border: 1px solid var(--line); border-radius: 10px; font-size: 0.92rem; }
 .qty-row .qty-input { width: 4.2rem; text-align: center; padding: 0.3rem; }
 
-/* ─── Preise & Regeln ─── */
+/* ─── Preise & Regeln (Editor-Stile kommen aus price-editor.js) ─── */
 .modal-wide { max-width: 760px; }
-.muted-note { font-size: 0.8rem; color: var(--text-muted); margin: 0; }
-.pe-group { display: flex; flex-direction: column; gap: 0.4rem; margin-bottom: 0.9rem; }
-.pe-group h3 { font-size: 0.78rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); margin: 0.3rem 0 0.1rem; }
-.pe-row { border: 1px solid var(--line); border-radius: 12px; background: var(--surface, #fff); overflow: hidden; }
-.pe-row.is-open { border-color: var(--line-strong); box-shadow: 0 2px 10px rgba(0,0,0,0.06); }
-.pe-row.is-off { opacity: 0.55; }
-.pe-head { display: grid; grid-template-columns: 1fr auto; gap: 0.1rem 0.75rem; width: 100%; text-align: left; padding: 0.6rem 0.75rem; background: none; border: 0; font: inherit; color: inherit; cursor: pointer; }
-.pe-name { font-weight: 600; }
-.pe-amount { font-weight: 700; font-variant-numeric: tabular-nums; }
-.pe-rule { grid-column: 1 / -1; font-size: 0.76rem; color: var(--text-muted); }
-.pe-body { padding: 0.25rem 0.75rem 0.75rem; display: flex; flex-direction: column; gap: 0.6rem; border-top: 1px solid var(--line); }
-.pe-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0.5rem; }
-.pe-grid .form-group span { display: block; font-size: 0.72rem; color: var(--text-muted); margin-bottom: 0.15rem; }
-.pe-wide { grid-column: span 2; }
-.pe-zones, .pe-flags, .pe-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.9rem; font-size: 0.82rem; }
-.pe-zones small { color: var(--text-muted); }
-.pe-tools { justify-content: flex-end; gap: 0.4rem; }
-.pe-add { align-self: flex-start; }
-.price-example { border: 1px dashed var(--line-strong); border-radius: 12px; padding: 0.6rem 0.75rem; }
-.price-example summary { font-weight: 600; cursor: pointer; }
-.pe-lines { list-style: none; padding: 0; margin: 0.6rem 0 0; font-size: 0.85rem; }
-.pe-lines li { display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.2rem 0; border-bottom: 1px solid var(--line); }
-.pe-lines .pe-total { font-weight: 700; border-bottom: 0; }
-.prices-actions { position: sticky; bottom: calc(-1.25rem - env(safe-area-inset-bottom, 0)); display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; padding: 0.75rem 0; background: var(--surface-raised); border-top: 1px solid var(--line); }
-.prices-actions .form-status { flex-basis: 100%; margin: 0; }
-@media (max-width: 480px) { .pe-wide { grid-column: 1 / -1; } }
