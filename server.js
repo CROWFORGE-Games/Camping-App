@@ -18,6 +18,7 @@ const PORT = Number(process.env.PORT || 3002);
 const ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || '').trim();
 
 const mailer = require('./lib/mailer');
+const { GUEST_MAIL_KEYS, GUEST_MAIL_DEFAULTS, GUEST_MAIL_PLACEHOLDERS, guestMailWithDefaults } = require('./lib/guest-mail');
 const Pricing = require('./pricing');
 const MAIL_FROM_NAME = String(process.env.MAIL_FROM_NAME || 'Hiasen Hof').trim();
 
@@ -37,7 +38,7 @@ const DEFAULT_SETTINGS = {
 };
 
 // Nur diese Felder gehen an den Client / dürfen über die App geändert werden.
-const PUBLIC_SETTING_KEYS = ['bookingRecipientEmail', 'cc', 'bookingPhone', 'senderName', 'receiptHeader', 'receiptFooter'];
+const PUBLIC_SETTING_KEYS = ['bookingRecipientEmail', 'cc', 'bookingPhone', 'senderName', 'receiptHeader', 'receiptFooter', ...GUEST_MAIL_KEYS];
 
 const loadSettings = async () => {
   const stored = await repo.getSettings();
@@ -47,6 +48,8 @@ const loadSettings = async () => {
   }
   // cc: Standard = Buchungs-Empfänger
   if (stored.cc === undefined && settings.bookingRecipientEmail) settings.cc = settings.bookingRecipientEmail;
+  // Bestätigungsmail an Gäste (versendet die Website): leere Felder = Standardtext
+  Object.assign(settings, guestMailWithDefaults(stored));
   return settings;
 };
 
@@ -689,6 +692,8 @@ app.get('/api/app/bootstrap', requireAuth, asyncRoute(async (_req, res) => {
     today,
     settings,
     mailConfigured: mailer.isMailConfigured(),
+    guestMailDefaults: GUEST_MAIL_DEFAULTS,
+    guestMailPlaceholders: GUEST_MAIL_PLACEHOLDERS,
   });
 }));
 
@@ -992,7 +997,7 @@ app.patch('/api/app/settings', requireAuth, asyncRoute(async (req, res) => {
   const body = req.body || {};
   const updates = {};
   for (const key of PUBLIC_SETTING_KEYS) {
-    if (body[key] !== undefined) updates[key] = String(body[key]).trim();
+    if (body[key] !== undefined) updates[key] = String(body[key]).trim().slice(0, 5000);
   }
   if (Object.keys(updates).length > 0) await repo.updateSettings(updates);
   res.json({ ok: true, settings: await loadSettings() });

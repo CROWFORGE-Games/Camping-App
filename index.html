@@ -373,6 +373,25 @@
         <label for="set-receipt-footer">Fußzeile für Belege</label>
         <input class="input" type="text" id="set-receipt-footer" placeholder="z.B. Steuerhinweis, Bankverbindung" />
       </div>
+      <p class="settings-section-title" style="margin-top:1.25rem">Bestätigungsmail an Gäste</p>
+      <p style="font-size:0.7rem;color:var(--text-muted);margin:0 0 0.5rem">Geht automatisch an jeden, der auf der Website eine Anfrage sendet – in der Sprache des Formulars. Platzhalter: <span id="guest-mail-placeholders"></span>. Leeres Feld = Standardtext.</p>
+      <div class="form-group">
+        <label for="set-guest-subject-de">Betreff (Deutsch)</label>
+        <input class="input" type="text" id="set-guest-subject-de" maxlength="200" />
+      </div>
+      <div class="form-group" style="margin-top:0.75rem">
+        <label for="set-guest-text-de">Text (Deutsch)</label>
+        <textarea class="textarea" id="set-guest-text-de" rows="10" maxlength="5000"></textarea>
+      </div>
+      <div class="form-group" style="margin-top:0.75rem">
+        <label for="set-guest-subject-en">Betreff (Englisch)</label>
+        <input class="input" type="text" id="set-guest-subject-en" maxlength="200" />
+      </div>
+      <div class="form-group" style="margin-top:0.75rem">
+        <label for="set-guest-text-en">Text (Englisch)</label>
+        <textarea class="textarea" id="set-guest-text-en" rows="10" maxlength="5000"></textarea>
+      </div>
+      <button type="button" class="btn btn-outline btn-sm" id="guest-mail-reset" style="margin-top:0.5rem">Standardtext einsetzen</button>
       <button type="submit" class="btn btn-primary btn-full" style="margin-top:1rem">Speichern</button>
       <p id="settings-status" class="form-status" style="display:none;margin-top:0.5rem"></p>
     </form>
