@@ -472,19 +472,7 @@ app.get('/health', (_req, res) => res.json({ ok: true }));
 
 // ─── Auth-Routen ──────────────────────────────────────────────────────────────
 
-// Einfaches In-Memory-Rate-Limit für Login (pro IP)
-const loginAttempts = new Map();
-const loginRateLimit = (req, res, next) => {
-  const key = req.ip;
-  const now = Date.now();
-  const recent = (loginAttempts.get(key) || []).filter((t) => t > now - 60_000);
-  if (recent.length >= 10) return res.status(429).json({ error: 'Zu viele Versuche. Bitte kurz warten.' });
-  recent.push(now);
-  loginAttempts.set(key, recent);
-  next();
-};
-
-app.post('/api/auth/login', loginRateLimit, async (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   try {
     const { email, password } = req.body || {};
     if (!email || !password) return res.status(400).json({ error: 'E-Mail und Passwort erforderlich.' });
