@@ -35,8 +35,27 @@ const api = async (url, options = {}) => {
   });
   const isJson = res.headers.get('content-type')?.includes('application/json');
   const data = isJson ? await res.json() : null;
-  if (!res.ok) throw new Error((data?.error) || `Fehler ${res.status}`);
+  if (!res.ok) {
+    // Session abgelaufen/widerrufen → zurück zum Login statt endloser Fehler-Toasts
+    if (res.status === 401 && !url.startsWith('/api/auth/')) {
+      clearToken();
+      showLogin();
+    }
+    const error = new Error((data?.error) || `Fehler ${res.status}`);
+    error.status = res.status;
+    throw error;
+  }
   return data;
+};
+
+// Bei Konflikt (409) nachfragen und mit force=true erneut senden
+const withConflictOverride = async (send) => {
+  try {
+    return await send(false);
+  } catch (err) {
+    if (err.status !== 409 || !confirm(`${err.message}\n\nTrotzdem fortfahren?`)) throw err;
+    return send(true);
+  }
 };
 
 // ─── Datum-Hilfsfunktionen ────────────────────────────────────────────────────
@@ -135,7 +154,7 @@ const applyBootstrapData = (data, { resetDay = false } = {}) => {
   state.today           = data.today    || todayStr(); // Server-Datum (Vienna-TZ)
   if (resetDay) state.selectedWeekDay = state.today;
   state.settings        = data.settings || {};
-  state.prices          = Array.isArray(data.prices) ? data.prices : [];
+  state.prices          = data.prices   || [];
   state.mailConfigured = Boolean(data.mailConfigured);
 };
 
@@ -615,11 +634,13 @@ const renderZoneGroup = (zone) => {
   const free     = pitches.filter(p => p.status === 'free').length;
   const reserved = pitches.filter(p => p.status === 'reserved').length;
   const occupied = pitches.filter(p => p.status === 'occupied').length;
+  const blocked  = pitches.filter(p => p.status === 'blocked').length;
 
   const countDots = `
     <span class="zone-count ${free === 0 ? 'is-zero' : ''}"><span class="status-dot free"></span>${free} frei</span>
     ${reserved > 0 ? `<span class="zone-count"><span class="status-dot reserved"></span>${reserved} res.</span>` : ''}
     <span class="zone-count ${occupied === 0 ? 'is-zero' : ''}"><span class="status-dot occupied"></span>${occupied} bel.</span>
+    ${blocked > 0 ? `<span class="zone-count"><span class="status-dot blocked"></span>${blocked} gesp.</span>` : ''}
   `;
 
   return `
@@ -646,6 +667,8 @@ const renderPitchRow = (pitch) => {
       <span class="pitch-row-number">Nr. ${escHtml(String(pitch.number))}</span>
       ${guestName
         ? `<span class="pitch-row-guest">${escHtml(guestName)}</span>${departure ? `<span class="pitch-row-until">bis ${escHtml(fmtDate(departure))}</span>` : ''}`
+        : pitch.status === 'blocked'
+          ? `<span class="pitch-row-guest">Gesperrt${pitch.block?.note ? ` · ${escHtml(pitch.block.note)}` : ''}</span>${pitch.block?.to ? `<span class="pitch-row-until">bis ${escHtml(fmtDate(pitch.block.to))}</span>` : ''}`
         : pitch.status === 'reserved'
           ? `<span class="pitch-row-guest">${escHtml(pitch.nextBooking?.name || 'Reserviert')}</span><span class="pitch-row-until">Reserviert bis ${escHtml(fmtDate(pitch.nextBooking?.departure))}</span>`
           : pitch.nextBooking
@@ -911,10 +934,10 @@ const bindRequestEvents = () => {
       statusEl.style.display = 'none';
 
       try {
-        await api(`/api/app/requests/${id}/reply`, {
+        await withConflictOverride((force) => api(`/api/app/requests/${id}/reply`, {
           method: 'POST',
-          body: JSON.stringify({ message, action, requestData: req }),
-        });
+          body: JSON.stringify({ message, action, force }),
+        }));
 
         if (action === 'confirm') { req.status = 'confirmed'; updateRequestsBadge(); }
         if (action === 'cancel')  { req.status = 'cancelled'; updateRequestsBadge(); }
@@ -1072,6 +1095,7 @@ const openGuestModal = (prefill = null) => {
   const submitBtn = document.getElementById('modal-submit');
 
   form.reset();
+  populateZoneSelect();
   document.getElementById('mg-paid-toggle').classList.remove('is-on');
   document.getElementById('mg-paid-input').value = 'false';
   document.getElementById('modal-status').style.display = 'none';
@@ -1090,15 +1114,11 @@ const openGuestModal = (prefill = null) => {
     form.pitchTypes.value = Array.isArray(prefill.pitchTypes) ? prefill.pitchTypes.join(', ') : (prefill.pitchTypes || '');
     document.getElementById('modal-booking-id').value = prefill.id || '';
 
-    // Stellplatz aus Wunsch vorbelegen
+    // Stellplatz aus Wunsch vorbelegen ("Seeplätze", "Wiese 1" … → Zonen-Schlüssel)
     if (prefill.preferredPitchZone) {
-      const zoneMap = { wiese1: 'Wiese 1', wiese2: 'Wiese 2', wiese3: 'Wiese 3', see: 'Seeplatz' };
-      const normalZone = prefill.preferredPitchZone.trim();
-      const zoneName = zoneMap[normalZone.toLowerCase()] || normalZone;
+      const zoneKey = normalizeZoneKey(prefill.preferredPitchZone);
       const select = document.getElementById('mg-zone');
-      Array.from(select.options).forEach(opt => {
-        if (opt.value === zoneName) select.value = zoneName;
-      });
+      if (Array.from(select.options).some(opt => opt.value === zoneKey)) select.value = zoneKey;
     }
     if (prefill.preferredPitchNumber) {
       document.getElementById('mg-number').value = prefill.preferredPitchNumber;
@@ -1109,53 +1129,75 @@ const openGuestModal = (prefill = null) => {
     form.arrival.value = state.today || todayStr();
   }
 
+  calcEstimatedPrice();
   overlay.classList.remove('hidden');
   form.querySelector('input[name="name"]').focus();
+};
+
+// Gleiche Normalisierung wie am Server (normalizePitchZone)
+const normalizeZoneKey = (value) => {
+  const n = String(value || '').trim().toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '');
+  if (n.startsWith('wiese1')) return 'wiese1';
+  if (n.startsWith('wiese2')) return 'wiese2';
+  if (n.startsWith('wiese3')) return 'wiese3';
+  if (n.startsWith('see')) return 'see';
+  return n;
+};
+
+// Zonen aus den echten Stellplätzen (Website-Admin) statt fest kodiert
+const populateZoneSelect = () => {
+  const select = document.getElementById('mg-zone');
+  const zones = new Map();
+  state.pitches.forEach(p => { if (!zones.has(p.zone)) zones.set(p.zone, p.zoneLabel || p.zone); });
+  if (zones.size === 0) return; // Fallback: Optionen aus index.html
+  select.innerHTML = '<option value="">Wählen…</option>' +
+    [...zones].map(([zone, label]) => `<option value="${escHtml(zone)}">${escHtml(label)}</option>`).join('');
 };
 
 const closeModal = () => {
   document.getElementById('modal-overlay').classList.add('hidden');
 };
 
-// Gleiche Logik wie der Preisrechner der Website; Preise kommen aus Firestore
-// (gepflegt in der Website-Administration). Fallback = Stand der Website-Vorlage.
-const FALLBACK_PRICES = { adult: 7.5, touristTaxAdult: 3.5, child: 4.5, seeNight: 2, seeWeek: 10 };
+// Preisschätzung mit den Preisen aus Firestore – gleiche Logik wie das
+// Buchungsformular der Website (Person + Kurtaxe, Kinder, Fahrzeuge, Seeplatz,
+// Kurzaufenthalt Hochsaison). Fallback auf Standardpreise der Website.
+const DEFAULT_PRICES = { adult: 7.5, touristTaxAdult: 3.5, child: 4.5, seeNight: 2, seeWeek: 10, oneNightHighSeason: 2 };
 const priceOf = (key) => {
-  const price = (state.prices || []).find((p) => p.key === key);
-  return price ? Number(price.amount || 0) : (FALLBACK_PRICES[key] || 0);
+  const p = (state.prices || []).find(x => x.key === key);
+  return p ? Number(p.amount || 0) : (DEFAULT_PRICES[key] || 0);
 };
-const matchPitchTypePrices = (text) => {
-  const wanted = String(text || '').toLowerCase().split(/[,;/+]|\bund\b/).map((s) => s.trim()).filter(Boolean);
-  if (!wanted.length) return [];
-  const options = (state.prices || []).filter((p) => p.bookingOption);
-  const found = new Map();
-  wanted.forEach((w) => {
-    const hit = options.find((p) => [p.label, p.selectionValue, p.key].some((v) => String(v || '').toLowerCase() === w))
-      || options.find((p) => [p.label, p.selectionValue].some((v) => String(v || '').toLowerCase().startsWith(w)));
-    if (hit) found.set(hit.key, hit);
-  });
-  if (found.has('wohnwagen')) found.delete('pkw');
-  return [...found.values()];
+const estimateTotal = ({ arrival, nights, adults, children, zone, pitchTypes }) => {
+  let total = adults * nights * (priceOf('adult') + priceOf('touristTaxAdult'));
+  total += children * nights * priceOf('child');
+  const selections = String(pitchTypes || '').split(',').map(s => s.trim()).filter(Boolean);
+  const options = [...new Set(selections)]
+    .map(sel => (state.prices || []).find(p => p.selectionValue === sel || p.label === sel || p.key === sel))
+    .filter(Boolean);
+  const hasWohnwagen = options.some(p => p.key === 'wohnwagen');
+  options.forEach(p => { if (!(p.key === 'pkw' && hasWohnwagen)) total += Number(p.amount || 0) * nights; });
+  if (zone === 'see') total += nights >= 7 ? priceOf('seeWeek') : nights * priceOf('seeNight');
+  const month = Number(String(arrival).slice(5, 7));
+  if (nights === 1 && (month === 7 || month === 8)) total += priceOf('oneNightHighSeason');
+  return total;
 };
 
 const calcEstimatedPrice = () => {
   const arrival = document.getElementById('mg-arrival')?.value;
   const departure = document.getElementById('mg-departure')?.value;
-  const adults = parseInt(document.getElementById('mg-adults')?.value) || 0;
+  const adults = parseInt(document.getElementById('mg-adults')?.value) || 1;
   const children = parseInt(document.getElementById('mg-children')?.value) || 0;
-  const zone = document.getElementById('mg-zone')?.value || '';
-  const pitchTypes = document.getElementById('mg-pitch-types')?.value || '';
   const el = document.getElementById('mg-price-calc');
   if (!el) return;
   if (!arrival || !departure) { el.style.display = 'none'; return; }
   const nights = Math.round((new Date(`${departure}T00:00:00`) - new Date(`${arrival}T00:00:00`)) / 86400000);
   if (nights <= 0) { el.style.display = 'none'; return; }
-  const vehicles = matchPitchTypePrices(pitchTypes);
-  let total = nights * (adults * (priceOf('adult') + priceOf('touristTaxAdult')) + children * priceOf('child'));
-  total += vehicles.reduce((sum, p) => sum + Number(p.amount || 0) * nights, 0);
-  if (/see/i.test(zone)) total += nights >= 7 ? priceOf('seeWeek') : nights * priceOf('seeNight');
-  const extras = vehicles.length ? `  ·  ${vehicles.map((p) => p.label).join(', ')}` : '';
-  el.textContent = `ca. € ${total.toFixed(2).replace('.', ',')}  ·  ${nights} ${nights !== 1 ? 'Nächte' : 'Nacht'}  ·  ${adults} Erw.${children > 0 ? ` + ${children} Kind${children !== 1 ? 'er' : ''}` : ''}${extras}`;
+  const total = estimateTotal({
+    arrival, nights, adults, children,
+    zone: document.getElementById('mg-zone')?.value,
+    pitchTypes: document.getElementById('mg-pitch-types')?.value,
+  });
+  el.textContent = `ca. € ${total.toFixed(2).replace('.', ',')}  ·  ${nights} ${nights !== 1 ? 'Nächte' : 'Nacht'}  ·  ${adults} Erw.${children > 0 ? ` + ${children} Kind${children !== 1 ? 'er' : ''}` : ''}`;
   el.style.display = 'block';
 };
 
@@ -1206,11 +1248,19 @@ const bindModalEvents = () => {
     };
 
     try {
-      const data = await api('/api/app/guests', { method: 'POST', body: JSON.stringify(payload) });
+      const data = await withConflictOverride((force) =>
+        api('/api/app/guests', { method: 'POST', body: JSON.stringify({ ...payload, force }) }));
       state.guests.push(data.guest);
+      // Eingecheckte Buchung ist erledigt → verschwindet aus "Ankommend"
+      if (payload.bookingId) {
+        const req = state.requests.find(r => r.id === payload.bookingId);
+        if (req) req.status = 'done';
+      }
       showToast(`${payload.name} eingecheckt`, 'success');
       closeModal();
-      if (state.activeTab === 'camping') renderCampingTab();
+      renderActiveTab();
+      updateRequestsBadge();
+      refreshAll().catch(() => {});
     } catch (err) {
       statusEl.style.display = 'block';
       statusEl.className = 'form-status error';
