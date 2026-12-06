@@ -447,8 +447,6 @@ const buildEmailBody = (request, message) => [
 
 const app = express();
 app.disable('x-powered-by');
-// Cloud Run (K_SERVICE gesetzt) sitzt hinter genau einem Proxy → echte Client-IP fürs Rate-Limit
-if (process.env.K_SERVICE || process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY || 1));
 app.use(express.json({ limit: '100kb' }));
 
 const asyncRoute = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
