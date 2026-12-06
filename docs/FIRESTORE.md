@@ -3,15 +3,24 @@
 Camping-App und Website teilen sich **eine** Firestore-Datenbank. Google Sheets,
 Apps Script und die lokalen `store.json`-Dateien werden nicht mehr verwendet.
 
-- Zugriff nur serverseitig über das Firebase Admin SDK (Service Account von Cloud Run).
-- `firestore.rules` sperrt jeden direkten Client-Zugriff.
-- Login über Firebase Authentication (E-Mail/Passwort). Zugriff hat nur, wer den
-  Custom Claim `admin: true` hat. Die Server geben ein Firebase-Session-Cookie aus
-  (Standard 7 Tage, widerrufbar). Passwort ändern meldet alle Geräte ab.
+Die Datenbank `(default)` im Projekt wird **mit anderen Projekten geteilt**. Deshalb:
+
+- Alle Camping-Collections haben das Präfix `camping_` (änderbar über `FIRESTORE_COLLECTION_PREFIX`).
+  Bestehende Collections (`games`, `crowforge_*`, `autodev*`, `dashboard*` …) werden nie angefasst.
+- Zugriff nur serverseitig über das Firebase Admin SDK (Service Account von Cloud Run); das umgeht
+  die Security Rules. **Die bestehenden Firestore-Rules werden nicht verändert** – dieses Repo
+  deployt bewusst keine Rules, weil das die anderen Projekte treffen würde. Empfehlung: in den
+  vorhandenen Rules sicherstellen, dass `camping_*` für Clients nicht freigegeben ist
+  (`match /{document=**} { allow ...: if true; }` wäre ein Leck).
+- Login über Firebase Authentication (E-Mail/Passwort), ebenfalls projektweit geteilt. Zugriff hat
+  nur, wer den eigenen Custom Claim `camping: "admin"` bzw. `"editor"` hat – andere Claims
+  bleiben erhalten, ein bestehendes Konto aus einem anderen Projekt bekommt also nur zusätzlich
+  Camping-Zugriff. Die Server geben ein Firebase-Session-Cookie aus (Standard 7 Tage, widerrufbar).
+  Passwort ändern meldet das Konto überall ab, auch in anderen Apps mit demselben Konto.
 
 ## Datenmodell
 
-| Collection / Dokument | Inhalt | Schreibt |
+| Collection / Dokument (ohne Präfix `camping_`) | Inhalt | Schreibt |
 |---|---|---|
 | `inquiries/{id}` | Buchungs- (`type: booking`) und Kontaktanfragen (`type: contact`). `status`: `new` \| `confirmed` \| `cancelled` \| `done`. Datumsfelder `arrival`/`departure` als `YYYY-MM-DD`, `createdAt` als ISO. Buchungen: `preferredPitchZone`, `preferredPitchNumber`. | Website (neu), beide (Status/Antwort) |
 | `guests/{id}` | Eingecheckte Gäste (früher Sheet „Camping“). `stellplatzZone` (`wiese1`, `see`, …), `stellplatznummer`, `arrival`, `departure`, `paid`, `notes`. Check-out löscht das Dokument. | App |
@@ -36,13 +45,12 @@ Voraussetzung: `gcloud` mit eigenem Login, keine Service-Account-Keys.
 ```bash
 gcloud auth application-default login
 export FIREBASE_PROJECT_ID=<projekt-id>
-export FIRESTORE_DATABASE_ID=<datenbank-id>   # leer lassen für (default)
+# FIRESTORE_DATABASE_ID nicht setzen → (default)
 ```
 
 1. **Firebase Authentication aktivieren** (Konsole → Authentication → E-Mail/Passwort).
 2. **Admin anlegen:** `npm run create-admin -- admin@deine-domain.at` (Passwort wird abgefragt).
-3. **Rules deployen:** in `firebase.json` die `database` auf die eigene Datenbank-ID setzen, dann
-   `npx firebase-tools deploy --only firestore --project <projekt-id>`.
+3. **Rules prüfen (nicht deployen):** sicherstellen, dass die bestehenden Rules `camping_*` nicht für Clients öffnen.
 4. **Migration testen (Dry-Run):**
    ```bash
    gsutil cp gs://<website-bucket>/data/store.json ./website.store.json   # falls vorhanden

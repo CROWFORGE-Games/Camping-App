@@ -317,14 +317,15 @@ const main = async () => {
     return;
   }
 
-  const { db, projectId, databaseId } = require('../lib/firebase');
-  console.log(`\nSchreibe nach Projekt ${projectId || '(ADC)'} · Datenbank ${databaseId || '(default)'} …`);
+  const { col, collectionPrefix, projectId, databaseId } = require('../lib/firebase');
+  console.log(`\nSchreibe nach Projekt ${projectId || '(ADC)'} · Datenbank ${databaseId || '(default)'} · Collections ${collectionPrefix}* …`);
+  const { db } = require('../lib/firebase');
 
   const write = async (collection, items) => {
     let written = 0; let skipped = 0;
     for (let i = 0; i < items.length; i += 400) {
       const chunk = items.slice(i, i + 400);
-      const refs = chunk.map((item) => db.collection(collection).doc(item.id));
+      const refs = chunk.map((item) => col(collection).doc(item.id));
       const snaps = OVERWRITE ? [] : await db.getAll(...refs);
       const batch = db.batch();
       chunk.forEach((item, idx) => {
@@ -335,7 +336,7 @@ const main = async () => {
       });
       await batch.commit();
     }
-    console.log(`  ${collection.padEnd(18)} geschrieben ${written}, übersprungen ${skipped}`);
+    console.log(`  ${(collectionPrefix + collection).padEnd(26)} geschrieben ${written}, übersprungen ${skipped}`);
   };
 
   await write('inquiries', plan.inquiries);
@@ -346,18 +347,18 @@ const main = async () => {
   await write('pages', plan.pages);
   await write('pushSubscriptions', plan.pushSubscriptions);
 
-  const settingsRef = db.collection('settings').doc('main');
+  const settingsRef = col('settings').doc('main');
   const existingSettings = (await settingsRef.get()).data() || {};
   const settingsToWrite = OVERWRITE ? settings
     : Object.fromEntries(Object.entries(settings).filter(([k]) => existingSettings[k] === undefined));
   if (Object.keys(settingsToWrite).length) await settingsRef.set(settingsToWrite, { merge: true });
-  console.log(`  settings/main      ${Object.keys(settingsToWrite).join(', ') || 'unverändert'}`);
+  console.log(`  ${collectionPrefix}settings/main  ${Object.keys(settingsToWrite).join(', ') || 'unverändert'}`);
 
   if (vapid) {
-    const vapidRef = db.collection('private').doc('vapid');
+    const vapidRef = col('private').doc('vapid');
     if (OVERWRITE || !(await vapidRef.get()).exists) {
       await vapidRef.set({ publicKey: vapid.publicKey, privateKey: vapid.privateKey, createdAt: new Date().toISOString() });
-      console.log('  private/vapid      übernommen');
+      console.log(`  ${collectionPrefix}private/vapid  übernommen`);
     }
   }
   console.log('\nFertig.');

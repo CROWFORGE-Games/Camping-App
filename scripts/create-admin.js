@@ -32,9 +32,9 @@ const askHidden = (question) => new Promise((resolve) => {
     user = await auth.createUser({ email, password, emailVerified: true });
     console.log(`Benutzer angelegt: ${email}`);
   } else {
-    console.log(`Benutzer existiert bereits: ${email}`);
+    console.log(`Benutzer existiert bereits (z. B. aus einem anderen Projekt): ${email} – bekommt zusätzlich Camping-Zugriff.`);
   }
 
-  await auth.setCustomUserClaims(user.uid, { ...(user.customClaims || {}), admin: true, role: 'admin' });
+  await auth.setCustomUserClaims(user.uid, { ...(user.customClaims || {}), camping: 'admin' });
   console.log('Admin-Rechte gesetzt. Bestehende Sessions erhalten die Rechte nach erneutem Login.');
 })().catch((err) => { console.error('Fehler:', err.message); process.exit(1); });
