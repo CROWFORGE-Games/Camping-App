@@ -6,12 +6,13 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "migrate": "node scripts/migrate-from-sheet.js",
+    "create-admin": "node scripts/create-admin.js"
   },
   "dependencies": {
-    "bcryptjs": "^2.4.3",
     "dotenv": "^17.3.1",
     "express": "^4.21.2",
-    "jsonwebtoken": "^9.0.2"
+    "firebase-admin": "^14.5.1"
   }
 }

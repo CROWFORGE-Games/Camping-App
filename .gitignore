@@ -1,3 +1,6 @@
 node_modules/
 .env
-data/store.json
+data/
+*-debug.log
+*.store.json
+deploy/google-cloud/cloudrun.env.generated.yaml
