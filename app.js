@@ -181,6 +181,8 @@ const applyBootstrapData = (data) => {
   state.prices = data.prices || [];
   state.pricesVersion = data.pricesVersion || '';
   state.mailConfigured = Boolean(data.mailConfigured);
+  state.guestMailDefaults = data.guestMailDefaults || {};
+  state.guestMailPlaceholders = data.guestMailPlaceholders || [];
   if (!state.plan.from) state.plan.from = addDays(state.today, -1);
   if (!state.taxMonth) state.taxMonth = addDays(state.today.slice(0, 7) + '-01', -1).slice(0, 7);
 };
@@ -1116,6 +1118,20 @@ const bindModalEvents = () => {
 
 // ─── MODAL: EINSTELLUNGEN ─────────────────────────────────────────────────────
 
+const GUEST_MAIL_INPUTS = {
+  guestMailSubjectDe: 'set-guest-subject-de',
+  guestMailTextDe: 'set-guest-text-de',
+  guestMailSubjectEn: 'set-guest-subject-en',
+  guestMailTextEn: 'set-guest-text-en',
+};
+
+const fillGuestMailInputs = (values = {}) => {
+  Object.entries(GUEST_MAIL_INPUTS).forEach(([key, id]) => {
+    document.getElementById(id).value = values[key] || '';
+  });
+  document.getElementById('guest-mail-placeholders').textContent = (state.guestMailPlaceholders || []).join(', ');
+};
+
 const openSettingsModal = async () => {
   // Sofort mit gecachten Werten öffnen
   const s = state.settings || {};
@@ -1123,6 +1139,7 @@ const openSettingsModal = async () => {
   document.getElementById('set-cc').value           = s.cc || '';
   document.getElementById('set-receipt-header').value = s.receiptHeader || '';
   document.getElementById('set-receipt-footer').value = s.receiptFooter || '';
+  fillGuestMailInputs(s);
   document.getElementById('settings-status').style.display = 'none';
   document.getElementById('pw-status').style.display = 'none';
   document.getElementById('pw-form').reset();
@@ -1161,6 +1178,12 @@ const bindSettingsEvents = () => {
     if (confirm('Wirklich abmelden?')) logout();
   });
 
+  // Bestätigungsmail: Standardtext einsetzen
+  document.getElementById('guest-mail-reset').addEventListener('click', () => {
+    fillGuestMailInputs(state.guestMailDefaults || {});
+    showToast('Standardtext eingesetzt – zum Übernehmen speichern', 'success');
+  });
+
   // Einstellungen speichern
   document.getElementById('settings-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1176,6 +1199,7 @@ const bindSettingsEvents = () => {
           cc:         document.getElementById('set-cc').value.trim(),
           receiptHeader: document.getElementById('set-receipt-header').value.trim(),
           receiptFooter: document.getElementById('set-receipt-footer').value.trim(),
+          ...Object.fromEntries(Object.entries(GUEST_MAIL_INPUTS).map(([key, id]) => [key, document.getElementById(id).value.trim()])),
         }),
       });
       state.settings = data.settings;
