@@ -204,6 +204,9 @@ const normalizeGuest = (row) => ({
   paid: parseBool(row.paid),
   notes: String(row.notes || '').trim(),
   bookingId: String(row.bookingId || '').trim(),
+  extras: normalizeExtras(row.extras),
+  electricity: parseBool(row.electricity),
+  paidAmount: row.paidAmount === undefined || row.paidAmount === null || row.paidAmount === '' ? null : Number(row.paidAmount),
   // Status: active (anwesend / eingecheckt) | checkedOut (abgereist, bleibt als Historie)
   status: row.status === 'checkedOut' ? 'checkedOut' : 'active',
   checkedOutAt: String(row.checkedOutAt || '').trim(),
@@ -218,6 +221,17 @@ const normalizeGuest = (row) => ({
 // Felder des Gästeblatts (§ 10 MeldeG, Gästeverzeichnis): Name, Geburtsdatum,
 // Geschlecht, Staatsangehörigkeit, Herkunftsland, Adresse; bei Ausländern
 // zusätzlich Reisedokument. Mitreisende im Familienverbund: Name + Geburtsdatum.
+const normalizeExtras = (value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out = {};
+  Object.entries(value).forEach(([k, n]) => {
+    const key = String(k).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+    const q = Math.max(0, Math.min(20, Math.floor(Number(n) || 0)));
+    if (key && q > 0) out[key] = q;
+  });
+  return out;
+};
+
 const MELDE_FIELDS = ['birthDate', 'gender', 'nationality', 'street', 'zip', 'city', 'country', 'docType', 'docNumber', 'docIssueDate', 'docAuthority'];
 const normalizeCompanions = (value) => (Array.isArray(value) ? value : [])
   .map((c) => ({ name: String(c?.name || '').trim().slice(0, 120), birthDate: normalizeDateOnly(c?.birthDate) }))
@@ -255,6 +269,8 @@ const normalizeRequest = (row) => ({
   adults: Number(row.adults || 0),
   children: Number(row.children || 0),
   childrenAge: String(row.childrenAge || '').trim(),
+  extras: normalizeExtras(row.extras),
+  electricity: parseBool(row.electricity),
   estimatedTotal: String(row.estimatedTotal ?? '').trim(),
   subject: String(row.subject || '').trim(),
   message: String(row.message || '').trim(),
@@ -559,7 +575,9 @@ const priceFor = (entry, prices) => Pricing.calculate({
   children: entry.children,
   childrenAge: entry.childrenAge,
   pitchTypes: entry.pitchTypes,
-  zone: entry.stellplatzZone || normalizePitchZone(entry.preferredPitchZone),
+  extras: entry.extras,
+  electricity: entry.electricity,
+  zone: entry.stellplatzZone || normalizePitchZone(entry.preferredPitchZone || entry.preferredPitch),
   prices,
 });
 
@@ -601,6 +619,9 @@ const guestFieldsFromBody = (body, { partial = false } = {}) => {
   if (has('paid')) out.paid = parseBool(body.paid);
   if (has('price')) out.price = body.price === '' || body.price === null || body.price === undefined ? null : Math.max(0, Number(body.price) || 0);
   if (has('companions')) out.companions = normalizeCompanions(body.companions);
+  if (has('extras')) out.extras = normalizeExtras(body.extras);
+  if (has('electricity')) out.electricity = parseBool(body.electricity);
+  if (has('paidAmount')) out.paidAmount = body.paidAmount === '' || body.paidAmount === null || body.paidAmount === undefined ? null : Math.max(0, Number(body.paidAmount) || 0);
   for (const key of MELDE_FIELDS) {
     if (has(key)) out[key] = key.endsWith('Date') ? normalizeDateOnly(body[key]) : String(body[key] ?? '').trim().slice(0, 200);
   }
@@ -706,7 +727,12 @@ app.post('/api/app/guests', requireAuth, asyncRoute(async (req, res) => {
     bookingId: String(body.bookingId || '').trim(),
   };
   guest.arrival = guest.arrival || todayString();
-  if (guest.paid) guest.paidAt = now.toISOString();
+  const prices = await loadPrices();
+  if (Object.keys(guest.extras || {}).length) guest.pitchTypes = Pricing.describeExtras(guest.extras, prices);
+  if (guest.paid) {
+    guest.paidAt = now.toISOString();
+    if (guest.paidAmount === null || guest.paidAmount === undefined) guest.paidAmount = guest.price ?? priceFor(guest, prices).total;
+  }
 
   if (!guest.name) return res.status(400).json({ error: 'Name ist erforderlich.' });
   if (!guest.stellplatzZone || !guest.stellplatznummer) return res.status(400).json({ error: 'Stellplatz ist erforderlich.' });
@@ -742,12 +768,21 @@ app.patch('/api/app/guests/:id', requireAuth, asyncRoute(async (req, res) => {
     const pitch = findPitch(await loadPitches(), next.stellplatzZone, next.stellplatznummer);
     if (pitch?.zoneLabel) updates.stellplatz = pitch.zoneLabel;
   }
-  if (updates.paid === true && !current.paid) updates.paidAt = new Date().toISOString();
-  if (updates.paid === false) updates.paidAt = '';
+  const prices = await loadPrices();
+  if (updates.extras) updates.pitchTypes = Pricing.describeExtras(updates.extras, prices);
+  // Bezahlt: Betrag festhalten, damit spätere Änderungen (Verlängerung, frühere Abreise)
+  // als Rest bzw. Guthaben sichtbar werden
+  if (updates.paid === true && (!current.paid || updates.paidAmount === undefined)) {
+    if (!current.paid) updates.paidAt = new Date().toISOString();
+    if (updates.paidAmount === undefined || updates.paidAmount === null) {
+      const merged = { ...current, ...updates };
+      updates.paidAmount = merged.price ?? priceFor(merged, prices).total;
+    }
+  }
+  if (updates.paid === false) { updates.paidAt = ''; updates.paidAmount = null; }
 
   const ok = await repo.updateGuest(req.params.id, { ...updates, updatedAt: new Date().toISOString() });
   if (!ok) return res.status(404).json({ error: 'Gast nicht gefunden.' });
-  const prices = await loadPrices();
   const saved = normalizeGuest({ ...current, ...updates });
   res.json({ ok: true, guest: { ...saved, calculatedPrice: priceFor(saved, prices).total } });
 }));
@@ -762,7 +797,10 @@ app.post('/api/app/guests/:id/checkout', requireAuth, asyncRoute(async (req, res
   const updates = { status: 'checkedOut', checkedOutAt: new Date().toISOString() };
   if (current.departure > today) updates.departure = current.arrival < today ? today : addDaysToDateString(current.arrival, 1);
   await repo.updateGuest(req.params.id, updates);
-  res.json({ ok: true });
+  const after = { ...current, ...updates };
+  const price = after.price ?? priceFor(after, await loadPrices()).total;
+  const balance = Pricing.round2(price - (after.paid ? Number(after.paidAmount ?? price) : 0));
+  res.json({ ok: true, price, balance });
 }));
 
 // Gast endgültig löschen (nur für Fehleingaben – normal: Auschecken)
@@ -842,12 +880,17 @@ app.post('/api/app/bookings', requireAuth, asyncRoute(async (req, res) => {
     children: fields.children,
     childrenAge: fields.childrenAge,
     pitchTypes: String(fields.pitchTypes || '').split(',').map((s) => s.trim()).filter(Boolean),
+    extras: fields.extras || {},
+    electricity: Boolean(fields.electricity),
     preferredPitchZone: fields.stellplatz,
     preferredPitchNumber: fields.stellplatznummer,
     preferredPitch: fields.stellplatz ? `${fields.stellplatz}, Stellplatz ${fields.stellplatznummer}` : '',
     notes: fields.notes,
     message: '',
   };
+  if (Object.keys(booking.extras).length) {
+    booking.pitchTypes = Pricing.describeExtras(booking.extras, await loadPrices()).split(', ').filter(Boolean);
+  }
   if (!booking.name) return res.status(400).json({ error: 'Name ist erforderlich.' });
   if (!booking.preferredPitchZone || !booking.preferredPitchNumber) return res.status(400).json({ error: 'Stellplatz ist erforderlich.' });
   const problem = await checkPlacement({

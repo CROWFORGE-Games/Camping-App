@@ -99,6 +99,13 @@ const escHtml = (str) => String(str ?? '')
 
 // Effektiver Preis eines Gastes: manuell gesetzt oder berechnet
 const guestPrice = (g) => (g.price !== null && g.price !== undefined ? Number(g.price) : Number(g.calculatedPrice || 0));
+// Bezahlt-Saldo: >0 = noch offen, <0 = Guthaben des Gastes
+const guestBalance = (g) => {
+  const price = guestPrice(g);
+  if (!g.paid) return price;
+  const paidAmount = g.paidAmount === null || g.paidAmount === undefined ? price : Number(g.paidAmount);
+  return Math.round((price - paidAmount) * 100) / 100;
+};
 const isPresent = (g) => g.arrival <= today() && (g.departure > today() || g.departure === today());
 
 // ─── UI-Grundlagen ────────────────────────────────────────────────────────────
@@ -250,7 +257,7 @@ const renderTodayTab = () => {
   const departures = state.guests.filter((g) => g.departure && g.departure <= t)
     .sort((a, b) => a.departure.localeCompare(b.departure));
   const stayers = present.filter((g) => g.departure > t).sort((a, b) => pitchLabel(a).localeCompare(pitchLabel(b), 'de', { numeric: true }));
-  const openAmount = state.guests.filter((g) => !g.paid).reduce((s, g) => s + guestPrice(g), 0);
+  const openAmount = state.guests.reduce((s, g) => s + Math.max(0, guestBalance(g)), 0);
   const newReq = openRequests();
   const occupancy = state.pitches.length ? Math.round(state.pitches.filter((p) => p.status === 'occupied').length / state.pitches.length * 100) : 0;
   const weekday = new Date(`${t}T00:00:00`).toLocaleDateString('de-AT', { weekday: 'long', day: 'numeric', month: 'long' });
@@ -316,9 +323,12 @@ const renderArrivalRow = (r) => {
     </div>`;
 };
 
-const paidChip = (g) => (g.paid
-  ? `<span class="chip chip-ok">bezahlt</span>`
-  : guestPrice(g) > 0 ? `<span class="chip chip-warn">${eur(guestPrice(g))} offen</span>` : '');
+const paidChip = (g) => {
+  const bal = guestBalance(g);
+  if (bal > 0) return `<span class="chip chip-warn">${eur(bal)} offen</span>`;
+  if (bal < 0) return `<span class="chip chip-warn">${eur(-bal)} Guthaben</span>`;
+  return g.paid ? '<span class="chip chip-ok">bezahlt</span>' : '';
+};
 
 const renderDepartureRow = (g) => `
   <div class="row-card">
@@ -327,7 +337,7 @@ const renderDepartureRow = (g) => `
       <span class="row-sub">${escHtml(pitchLabel(g))} · ${g.departure < today() ? `<b class="text-red">Abreise war ${fmtDate(g.departure)}</b>` : 'reist heute ab'}</span>
     </button>
     <div class="row-actions">
-      ${!g.paid ? `<button class="btn btn-outline btn-sm" data-action="mark-paid" data-id="${escHtml(g.id)}">Bezahlt</button>` : ''}
+      ${guestBalance(g) > 0 ? `<button class="btn btn-outline btn-sm" data-action="mark-paid" data-id="${escHtml(g.id)}">Bezahlt</button>` : ''}
       <button class="btn btn-primary btn-sm" data-action="checkout" data-id="${escHtml(g.id)}">Auschecken</button>
     </div>
   </div>`;
@@ -759,6 +769,9 @@ const meldeComplete = (g) => Boolean(g.birthDate && g.nationality && g.street &&
 const openGuestDetail = (g) => {
   const calc = Pricing.calculate({ ...g, zone: g.stellplatzZone, prices: state.prices });
   const checkedOut = g.status === 'checkedOut';
+  const manual = g.price !== null && g.price !== undefined;
+  const manualDiffers = manual && Math.abs(Number(g.price) - calc.total) >= 0.01;
+  const balance = guestBalance(g);
   document.getElementById('detail-title').textContent = g.name;
   const rows = [
     ['Stellplatz', pitchLabel(g)],
@@ -777,13 +790,15 @@ const openGuestDetail = (g) => {
     ${!meldeComplete(g) ? '<p class="config-warning">Gästeblatt unvollständig (Geburtsdatum, Staatsangehörigkeit, Adresse).</p>' : ''}
     <div class="price-box">
       ${calc.lines.map((l) => `<div class="price-line"><span>${escHtml(l.label)}</span><span>${eur(l.amount)}</span></div>`).join('')}
-      ${g.price !== null && g.price !== undefined ? `<div class="price-line muted"><span>Berechnet</span><span>${eur(calc.total)}</span></div>` : ''}
-      <div class="price-line price-total"><span>${g.price !== null && g.price !== undefined ? 'Vereinbarter Preis' : 'Gesamt'}</span><span>${eur(guestPrice(g))}</span></div>
-      <div class="price-line"><span>Status</span><span>${g.paid ? `bezahlt${g.paymentMethod ? ` (${escHtml(g.paymentMethod)})` : ''}` : '<b class="text-red">offen</b>'}</span></div>
+      ${manualDiffers ? `<div class="price-line"><span>Berechnet</span><span>${eur(calc.total)}</span></div>` : ''}
+      <div class="price-line price-total"><span>${manual ? 'Vereinbarter Preis' : 'Gesamt'}</span><span>${eur(guestPrice(g))}</span></div>
+      ${g.paid ? `<div class="price-line"><span>Bezahlt${g.paymentMethod ? ` (${escHtml(g.paymentMethod)})` : ''}</span><span>${eur(g.paidAmount ?? guestPrice(g))}</span></div>` : ''}
+      <div class="price-line"><span>${balance < 0 ? 'Guthaben Gast' : 'Offen'}</span><span>${balance === 0 ? '–' : `<b class="text-red">${eur(Math.abs(balance))}</b>`}</span></div>
     </div>
+    ${manualDiffers ? `<p class="config-warning">Manueller Preis ${eur(guestPrice(g))} weicht vom berechneten Preis ${eur(calc.total)} ab (z. B. nach Verlängerung). Unter „Bearbeiten“ Preis leeren, um den berechneten zu nehmen.</p>` : ''}
     <div class="btn-grid">
       <button class="btn btn-outline" data-action="edit-guest" data-id="${escHtml(g.id)}">Bearbeiten</button>
-      <button class="btn btn-outline" data-action="${g.paid ? 'mark-unpaid' : 'mark-paid'}" data-id="${escHtml(g.id)}">${g.paid ? 'Als offen markieren' : 'Bezahlt'}</button>
+      ${balance > 0 ? `<button class="btn btn-outline" data-action="mark-paid" data-id="${escHtml(g.id)}">${g.paid ? `Rest ${eur(balance)} bezahlt` : 'Bezahlt'}</button>` : `<button class="btn btn-outline" data-action="mark-unpaid" data-id="${escHtml(g.id)}">Als offen markieren</button>`}
       <button class="btn btn-outline" data-action="print-melde" data-id="${escHtml(g.id)}">🖨 Gästeblatt</button>
       <button class="btn btn-outline" data-action="print-receipt" data-id="${escHtml(g.id)}">🖨 Beleg</button>
       ${!checkedOut ? `<button class="btn btn-primary btn-span" data-action="checkout" data-id="${escHtml(g.id)}">Auschecken</button>` : ''}
@@ -803,10 +818,10 @@ const patchGuest = async (id, body) => api(`/api/app/guests/${id}`, { method: 'P
 
 on('mark-paid', async (el) => {
   const g = findGuest(el.dataset.id);
-  const method = prompt(`${g.name}: ${eur(guestPrice(g))} bezahlt.\nZahlart (Bar / Karte / Überweisung):`, g.paymentMethod || 'Bar');
+  const method = prompt(`${g.name}: ${eur(guestBalance(g))} bezahlt.\nZahlart (Bar / Karte / Überweisung):`, g.paymentMethod || 'Bar');
   if (method === null) return;
   try {
-    await patchGuest(g.id, { paid: true, paymentMethod: method.trim() });
+    await patchGuest(g.id, { paid: true, paidAmount: guestPrice(g), paymentMethod: method.trim() });
     closeDetail();
     afterChange('Als bezahlt markiert');
   } catch (err) { showToast(err.message, 'error'); }
@@ -818,12 +833,21 @@ on('mark-unpaid', async (el) => {
 on('checkout', async (el) => {
   const g = findGuest(el.dataset.id);
   if (!g) return;
-  const warn = !g.paid ? `\n\nAchtung: ${eur(guestPrice(g))} noch offen!` : '';
-  if (!confirm(`${g.name} auschecken?${warn}`)) return;
+  // Frühere Abreise → Preis neu (wie am Server)
+  const t = today();
+  const projected = { ...g };
+  if (g.departure > t) projected.departure = g.arrival < t ? t : addDays(g.arrival, 1);
+  if (projected.departure !== g.departure) {
+    projected.calculatedPrice = Pricing.calculate({ ...projected, zone: g.stellplatzZone, prices: state.prices }).total;
+  }
+  const bal = guestBalance(projected);
+  const early = projected.departure !== g.departure ? `\nFrühere Abreise: berechnet bis ${fmtDate(projected.departure)} (${eur(guestPrice(projected))}).` : '';
+  const warn = bal > 0 ? `\n\nAchtung: ${eur(bal)} noch offen!` : bal < 0 ? `\n\nGuthaben: ${eur(-bal)} an den Gast zurück.` : '';
+  if (!confirm(`${g.name} auschecken?${early}${warn}`)) return;
   try {
-    await api(`/api/app/guests/${g.id}/checkout`, { method: 'POST' });
+    const res = await api(`/api/app/guests/${g.id}/checkout`, { method: 'POST' });
     closeDetail();
-    afterChange(`${g.name} ausgecheckt`);
+    afterChange(res.balance > 0 ? `${g.name} ausgecheckt – ${eur(res.balance)} offen` : res.balance < 0 ? `${g.name} ausgecheckt – ${eur(-res.balance)} Guthaben` : `${g.name} ausgecheckt`);
   } catch (err) { showToast(err.message, 'error'); }
 });
 
@@ -921,18 +945,25 @@ const fillNumberSelect = (zone, selected) => {
   document.getElementById('mg-number').innerHTML = `<option value="">–</option>${pitchOptions(zone, selected)}`;
 };
 
-const renderPitchTypeChips = (selected = []) => {
-  const options = (state.prices || []).filter((p) => p.bookingOption);
-  const set = new Set(selected);
-  // Unbekannte, frei eingegebene Werte erhalten
-  const extra = selected.filter((s) => !options.some((p) => (p.selectionValue || p.label) === s));
-  document.getElementById('mg-pitch-types').innerHTML = options
-    .map((p) => { const v = p.selectionValue || p.label; return `<button type="button" class="chip ${set.has(v) ? 'is-on' : ''}" data-action="toggle-chip" data-value="${escHtml(v)}">${escHtml(p.label)}</button>`; })
-    .concat(extra.map((v) => `<button type="button" class="chip is-on" data-action="toggle-chip" data-value="${escHtml(v)}">${escHtml(v)}</button>`))
-    .join('');
+const extraOptions = () => (state.prices || []).filter(Pricing.isBookingOption);
+const renderExtras = (extras = {}) => {
+  document.getElementById('mg-pitch-types').innerHTML = extraOptions().map((p) => `
+    <label class="qty-row">
+      <span>${escHtml(p.label)}</span>
+      <input class="input qty-input" type="number" min="0" max="20" inputmode="numeric" data-key="${escHtml(p.key)}" value="${extras[p.key] || ''}" placeholder="0" />
+    </label>`).join('');
 };
-on('toggle-chip', (el) => { el.classList.toggle('is-on'); updateFormPrice(); });
-const selectedPitchTypes = () => [...document.querySelectorAll('#mg-pitch-types .chip.is-on')].map((c) => c.dataset.value);
+const selectedExtras = () => {
+  const out = {};
+  document.querySelectorAll('#mg-pitch-types .qty-input').forEach((el) => {
+    const n = Math.max(0, Math.min(20, Math.floor(Number(el.value) || 0)));
+    if (n) out[el.dataset.key] = n;
+  });
+  return out;
+};
+const extrasOf = (src) => (src.extras && Object.keys(src.extras).length
+  ? src.extras
+  : Pricing.resolveExtras({ pitchTypes: src.pitchTypes, prices: state.prices }));
 
 const companionsToText = (list) => (list || []).map((c) => `${c.name}${c.birthDate ? `; ${fmtDate(c.birthDate)}` : ''}`).join('\n');
 const textToCompanions = (text) => String(text || '').split('\n').map((line) => {
@@ -961,7 +992,7 @@ const updateFormPrice = () => {
   const calc = Pricing.calculate({
     arrival: f.arrival.value, departure: f.departure.value,
     adults: Number(f.adults.value) || 0, children: Number(f.children.value) || 0, childrenAge: f.childrenAge.value,
-    pitchTypes: selectedPitchTypes(), zone: f.stellplatz.value, prices: state.prices,
+    extras: selectedExtras(), electricity: document.getElementById('mg-strom').checked, zone: f.stellplatz.value, prices: state.prices,
   });
   const box = document.getElementById('mg-price-calc');
   box.innerHTML = calc.nights
@@ -990,7 +1021,8 @@ const openGuestForm = ({ mode = 'new', guest = null, request = null, zone = '', 
   f.adults.value = src.adults ?? 2;
   f.children.value = src.children ?? 0;
   f.childrenAge.value = src.childrenAge || '';
-  renderPitchTypeChips(Array.isArray(src.pitchTypes) ? src.pitchTypes : String(src.pitchTypes || '').split(',').map((s) => s.trim()).filter(Boolean));
+  renderExtras(extrasOf(src));
+  document.getElementById('mg-strom').checked = Boolean(src.electricity);
   // Meldedaten: aus Gast bzw. Adresse aus der Buchungsanfrage
   f.birthDate.value = guest?.birthDate || '';
   f.gender.value = guest?.gender || '';
@@ -1035,6 +1067,8 @@ const bindModalEvents = () => {
     if (e.target.value && (!dep.value || dep.value <= e.target.value)) dep.value = addDays(e.target.value, 1);
     updateFormPrice();
   });
+  document.getElementById('mg-pitch-types').addEventListener('input', updateFormPrice);
+  document.getElementById('mg-strom').addEventListener('change', updateFormPrice);
   document.getElementById('mg-paid-toggle').addEventListener('click', () => setPaid(document.getElementById('mg-paid-input').value !== 'true'));
 
   form().addEventListener('submit', async (e) => {
@@ -1046,7 +1080,9 @@ const bindModalEvents = () => {
     payload.stellplatznummer = Number(payload.stellplatznummer || 0);
     payload.adults = Number(payload.adults || 0);
     payload.children = Number(payload.children || 0);
-    payload.pitchTypes = selectedPitchTypes().join(', ');
+    payload.extras = selectedExtras();
+    payload.electricity = document.getElementById('mg-strom').checked;
+    payload.pitchTypes = Pricing.describeExtras(payload.extras, state.prices);
     payload.paid = payload.paid === 'true';
     payload.companions = textToCompanions(document.getElementById('mg-companions').value);
     if (payload.price === '') payload.price = null;

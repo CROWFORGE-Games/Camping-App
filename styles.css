@@ -1203,3 +1203,8 @@ button.chip { cursor: pointer; }
 .req-card > .req-meta { margin-top: 0; margin-bottom: 0.5rem; }
 .req-card > .req-message, .req-card > .config-warning, .req-card > .req-conflict { margin-top: 0; margin-bottom: 0.5rem; }
 .req-actions { flex-wrap: wrap; justify-content: flex-end; }
+
+/* Mengen (Hund, Fahrzeuge …) */
+.qty-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0.4rem; }
+.qty-row { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.35rem 0.5rem; border: 1px solid var(--line); border-radius: 10px; font-size: 0.92rem; }
+.qty-row .qty-input { width: 4.2rem; text-align: center; padding: 0.3rem; }
