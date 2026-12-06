@@ -17,9 +17,8 @@ const PORT = Number(process.env.PORT || 3002);
 // Login mit „admin“ statt E-Mail → diese Adresse
 const ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || '').trim();
 
-const RESEND_API_KEY = String(process.env.RESEND_API_KEY || '').trim();
-const RESEND_FROM_EMAIL = String(process.env.RESEND_FROM_EMAIL || '').trim();
-const RESEND_FROM_NAME = String(process.env.RESEND_FROM_NAME || 'Hiasen Hof').trim();
+const mailer = require('./lib/mailer');
+const MAIL_FROM_NAME = String(process.env.MAIL_FROM_NAME || 'Hiasen Hof').trim();
 
 const parseBool = (value, fallback = false) => {
   if (value === undefined || value === null || value === '') return fallback;
@@ -31,7 +30,7 @@ const DEFAULT_SETTINGS = {
   bookingRecipientEmail: '',
   cc: '',
   bookingPhone: '+43 664 885 305 24',
-  senderName: RESEND_FROM_NAME || 'Hiasen Hof',
+  senderName: MAIL_FROM_NAME,
 };
 
 // Nur diese Felder gehen an den Client / dürfen über die App geändert werden.
@@ -228,6 +227,7 @@ const normalizeRequest = (row) => ({
   childrenAge: String(row.childrenAge || '').trim(),
   estimatedTotal: String(row.estimatedTotal ?? '').trim(),
   message: String(row.message || '').trim(),
+  mail: normalizeMailStatus(row.mail),
 });
 
 const loadGuests = async () => (await repo.listGuests()).map(normalizeGuest).filter((g) => g.id && g.name);
@@ -399,36 +399,27 @@ const findGuestConflicts = async (guest) => {
   return conflicts;
 };
 
-// ─── E-Mail via Resend ────────────────────────────────────────────────────────
+// ─── E-Mail per SMTP (lib/mailer.js) ─────────────────────────────────────────
 
-const isResendConfigured = () => Boolean(RESEND_API_KEY && RESEND_FROM_EMAIL);
-
-const sendResendEmail = async ({ to, subject, text }, settings = {}) => {
-  if (!isResendConfigured()) throw new Error('E-Mail-Versand ist nicht konfiguriert (RESEND_API_KEY / RESEND_FROM_EMAIL fehlt).');
-
-  const senderName = settings.senderName || RESEND_FROM_NAME || 'Hiasen Hof';
-  const ccEmail = String(settings.cc || '').trim();
-
-  const body = {
-    from: `${senderName} <${RESEND_FROM_EMAIL}>`,
-    to: [String(to || '').trim()],
+const sendReplyEmail = async ({ to, subject, text }, settings = {}) => {
+  if (!mailer.isMailConfigured()) throw new Error('E-Mail-Versand ist nicht konfiguriert (SMTP_HOST / SMTP_USER / SMTP_PASS fehlt).');
+  // Antworten des Gastes landen im Postfach des Campingplatzes
+  return mailer.sendMail({
+    to,
     subject,
     text,
-  };
-  if (ccEmail) body.cc = [ccEmail];
-
-  const res = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${RESEND_API_KEY}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
+    cc: settings.cc,
+    replyTo: settings.bookingRecipientEmail,
+    fromName: settings.senderName,
   });
+};
 
-  const result = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(result.message || result.error || 'E-Mail-Versand fehlgeschlagen.');
-  return true;
+// Versandstatus der Website-Mails (Benachrichtigung / Eingangsbestätigung)
+const normalizeMailStatus = (value) => {
+  const pick = (entry) => (entry && typeof entry === 'object'
+    ? { status: String(entry.status || ''), at: String(entry.at || ''), error: String(entry.error || '') }
+    : null);
+  return value && typeof value === 'object' ? { notify: pick(value.notify), guest: pick(value.guest) } : null;
 };
 
 const buildEmailBody = (request, message) => [
@@ -522,7 +513,7 @@ app.get('/api/app/bootstrap', requireAuth, asyncRoute(async (_req, res) => {
     weekFrom: today,
     today,
     settings,
-    resendConfigured: isResendConfigured(),
+    mailConfigured: mailer.isMailConfigured(),
   });
 }));
 
@@ -644,7 +635,7 @@ app.post('/api/app/requests/:id/reply', requireAuth, asyncRoute(async (req, res)
       : 'Antwort auf Ihre Buchungsanfrage – Hiasen Hof am Thiersee';
 
   const settings = await loadSettings();
-  await sendResendEmail({ to: request.email, subject, text: buildEmailBody(request, String(message).trim()) }, settings);
+  await sendReplyEmail({ to: request.email, subject, text: buildEmailBody(request, String(message).trim()) }, settings);
 
   const updates = { lastReplyAt: new Date().toISOString() };
   if (action === 'confirm') updates.status = 'confirmed';
@@ -693,7 +684,7 @@ app.use((err, _req, res, _next) => {
   console.error('Fehler:', err);
   if (res.headersSent) return;
   // E-Mail-Fehler sind für den Benutzer relevant, sonst keine Interna nach außen geben
-  const message = /E-Mail|Resend/i.test(String(err.message || '')) ? err.message : 'Interner Fehler.';
+  const message = /E-Mail|SMTP|Mail/i.test(String(err.message || '')) ? err.message : 'Interner Fehler.';
   res.status(500).json({ error: message });
 });
 
@@ -702,5 +693,5 @@ app.use((err, _req, res, _next) => {
 app.listen(PORT, () => {
   console.log(`✓ Camping App läuft auf http://localhost:${PORT}`);
   console.log(`  Firestore: Projekt ${projectId || '(ADC)'} · Datenbank ${databaseId || '(default)'}`);
-  if (!isResendConfigured()) console.log('  Hinweis: Resend nicht konfiguriert – E-Mail-Versand deaktiviert.');
+  if (!mailer.isMailConfigured()) console.log('  Hinweis: SMTP nicht konfiguriert – E-Mail-Versand deaktiviert.');
 });

@@ -8,10 +8,13 @@ param(
   [string]$FirestoreDatabaseId = "",
   [Parameter(Mandatory = $true)][string]$FirebaseWebApiKey,
   [string]$AdminEmail = "",
-  [string]$ResendFromEmail = "",
-  [string]$ResendFromName = "Hiasen Hof",
-  # Name eines bestehenden Secrets im Secret Manager mit dem Resend-API-Key (optional)
-  [string]$ResendApiKeySecret = ""
+  # E-Mail per SMTP über das Postfach beim Hoster (all-inkl: Server aus der KAS-Übersicht des Postfachs)
+  [string]$SmtpHost = "",
+  [string]$SmtpPort = "465",
+  [string]$SmtpUser = "",
+  [string]$MailFromName = "Hiasen Hof",
+  # Name eines bestehenden Secrets im Secret Manager mit dem Postfach-Passwort (optional)
+  [string]$SmtpPasswordSecret = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,17 +36,19 @@ foreach ($role in @("roles/datastore.user", "roles/firebaseauth.admin")) {
   gcloud projects add-iam-policy-binding $ProjectId --member="serviceAccount:$ServiceAccountEmail" --role=$role --condition=None | Out-Null
 }
 
-# Nur diese Variablen setzen/aktualisieren – bereits gesetzte (z. B. RESEND_API_KEY) bleiben erhalten.
+# Nur diese Variablen setzen/aktualisieren – bereits gesetzte (z. B. SMTP_PASS) bleiben erhalten.
 $envVars = @(
   "NODE_ENV=production",
   "FIREBASE_PROJECT_ID=$ProjectId",
   "FIRESTORE_DATABASE_ID=$FirestoreDatabaseId",
   "FIREBASE_WEB_API_KEY=$FirebaseWebApiKey",
   "ADMIN_EMAIL=$AdminEmail",
-  "RESEND_FROM_EMAIL=$ResendFromEmail",
-  "RESEND_FROM_NAME=$ResendFromName"
+  "SMTP_HOST=$SmtpHost",
+  "SMTP_PORT=$SmtpPort",
+  "SMTP_USER=$SmtpUser",
+  "MAIL_FROM_NAME=$MailFromName"
 )
-# Leere Werte nicht setzen, sonst würden bestehende Werte (z. B. RESEND_FROM_EMAIL) überschrieben.
+# Leere Werte nicht setzen, sonst würden bestehende Werte (z. B. SMTP_HOST) überschrieben.
 $envVars = @($envVars | Where-Object { $_ -notmatch '=$' })
 
 $deployArgs = @(
@@ -54,11 +59,14 @@ $deployArgs = @(
   "--allow-unauthenticated",
   "--port", "8080",
   "--max-instances", "3",
-  "--update-env-vars", ($envVars -join ",")
+  "--update-env-vars", ($envVars -join ","),
+  # Alte Resend-Konfiguration entfernen
+  "--remove-env-vars", "RESEND_FROM_EMAIL,RESEND_FROM_NAME",
+  "--remove-secrets", "RESEND_API_KEY"
 )
-if ($ResendApiKeySecret) {
-  gcloud secrets add-iam-policy-binding $ResendApiKeySecret --member="serviceAccount:$ServiceAccountEmail" --role="roles/secretmanager.secretAccessor" | Out-Null
-  $deployArgs += @("--set-secrets", "RESEND_API_KEY=$($ResendApiKeySecret):latest")
+if ($SmtpPasswordSecret) {
+  gcloud secrets add-iam-policy-binding $SmtpPasswordSecret --member="serviceAccount:$ServiceAccountEmail" --role="roles/secretmanager.secretAccessor" | Out-Null
+  $deployArgs += @("--update-secrets", "SMTP_PASS=$($SmtpPasswordSecret):latest")
 }
 
 & gcloud @deployArgs
