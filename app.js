@@ -14,9 +14,6 @@ const state = {
   settings: {},
   resendConfigured: false,
   guestSearch: '',
-  syncing: false,
-  lastSync: null,
-  syncError: null,
   today: null,  // Server-seitiges "heute" (Europe/Vienna) – verhindert TZ-Mismatch
 };
 
@@ -123,54 +120,6 @@ const setLoading = (on) => {
   document.getElementById('loading-overlay').classList.toggle('hidden', !on);
 };
 
-// ─── Sync-Indicator ───────────────────────────────────────────────────────────
-
-const updateSyncIndicator = () => {
-  const dot = document.getElementById('sync-dot');
-  if (!dot) return;
-  dot.classList.toggle('hidden', !state.syncing);
-};
-
-let _syncPollTimer = null;
-
-const pollSyncStatus = (force = false) => {
-  if (_syncPollTimer && !force) return;
-  if (_syncPollTimer) { clearTimeout(_syncPollTimer); _syncPollTimer = null; }
-  const check = async () => {
-    try {
-      const data = await api('/api/app/sync-status');
-      state.syncing   = Boolean(data.syncing);
-      state.lastSync  = data.lastSync || null;
-      state.syncError = data.error || null;
-      updateSyncIndicator();
-      if (data.syncing) {
-        _syncPollTimer = setTimeout(check, 1500);
-      } else {
-        _syncPollTimer = null;
-        // Frische Daten nachladen – OHNE erneutes pollSyncStatus zu triggern
-        try {
-          const fresh = await api('/api/app/bootstrap');
-          // Nur Daten übernehmen, sync-state NICHT überschreiben (verhindert Loop)
-          state.guests   = fresh.guests   || [];
-          state.requests = fresh.requests || [];
-          state.pitches  = fresh.pitches  || [];
-          state.weekData = fresh.weekData || [];
-          state.weekFrom = fresh.weekFrom || todayStr();
-          state.today    = fresh.today    || todayStr();
-          state.settings = fresh.settings || {};
-          renderActiveTab();
-          updateRequestsBadge();
-        } catch { /* ignorieren */ }
-      }
-    } catch {
-      _syncPollTimer = null;
-      state.syncing = false;
-      updateSyncIndicator();
-    }
-  };
-  _syncPollTimer = setTimeout(check, 1200);
-};
-
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 
 const login = async (email, password) => {
@@ -207,16 +156,11 @@ const applyBootstrapData = (data, { resetDay = false } = {}) => {
   state.settings        = data.settings || {};
   state.prices          = data.prices   || [];
   state.resendConfigured = Boolean(data.resendConfigured);
-  state.syncing         = Boolean(data.sync?.syncing);
-  state.lastSync        = data.sync?.lastSync ?? null;
-  state.syncError       = data.sync?.error    ?? null;
 };
 
 const loadBootstrap = async () => {
   const data = await api('/api/app/bootstrap');
   applyBootstrapData(data, { resetDay: true });
-  updateSyncIndicator();
-  if (state.syncing) pollSyncStatus();
 };
 
 const loadWeek = async (fromDate) => {
@@ -228,8 +172,6 @@ const loadWeek = async (fromDate) => {
 const refreshAll = async () => {
   const data = await api('/api/app/bootstrap');
   applyBootstrapData(data, { resetDay: false }); // Tab + Tagauswahl beibehalten
-  updateSyncIndicator();
-  if (state.syncing) pollSyncStatus(true); // nur pollen wenn Sync tatsächlich gestartet
   renderActiveTab();
   updateRequestsBadge();
 };
@@ -513,7 +455,7 @@ const bindCampingEvents = () => {
     });
   });
 
-  // Bezahlt-Toggle (optimistisch: sofort UI + State, GAS im Hintergrund)
+  // Bezahlt-Toggle (optimistisch: sofort UI + State, Speichern im Hintergrund)
   document.querySelectorAll('.paid-toggle-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -536,7 +478,7 @@ const bindCampingEvents = () => {
       const guest = state.guests.find(g => g.id === id);
       if (guest) guest.paid = paid;
 
-      // 4. Im Hintergrund zu Server syncen
+      // 4. Im Hintergrund speichern
       api(`/api/app/guests/${id}`, { method: 'PATCH', body: JSON.stringify({ paid }) })
         .then(() => showToast(paid ? 'Als bezahlt markiert' : 'Als offen markiert', 'success'))
         .catch(err => {
@@ -824,7 +766,7 @@ const renderRequestsTab = () => {
   };
 
   panel.innerHTML = `
-    ${!state.resendConfigured ? `<p class="gas-warning" style="margin-top:0.5rem">📧 Resend nicht konfiguriert – E-Mail-Versand deaktiviert</p>` : ''}
+    ${!state.resendConfigured ? `<p class="config-warning" style="margin-top:0.5rem">📧 Resend nicht konfiguriert – E-Mail-Versand deaktiviert</p>` : ''}
 
     <div class="filter-tabs">
       ${filters.map(f => `
@@ -1017,7 +959,7 @@ const openSettingsModal = async () => {
   if (pwErr) pwErr.style.display = 'none';
   document.getElementById('settings-overlay').classList.remove('hidden');
 
-  // Frische GAS-Werte im Hintergrund nachladen
+  // Aktuelle Einstellungen im Hintergrund nachladen
   try {
     const data = await api('/api/app/bootstrap');
     if (data.settings) {

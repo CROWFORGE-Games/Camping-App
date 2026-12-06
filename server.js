@@ -116,10 +116,10 @@ const todayString = () => {
 const normalizeDateOnly = (value) => {
   const raw = String(value || '').trim();
   if (!raw) return '';
-  // ISO format YYYY-MM-DD (most common from GAS)
+  // ISO format YYYY-MM-DD
   const isoMatch = raw.match(/^(\d{4}-\d{2}-\d{2})/);
   if (isoMatch) return isoMatch[1];
-  // German format DD.MM.YYYY (GAS may export this)
+  // German format DD.MM.YYYY
   const deMatch = raw.match(/^(\d{2})\.(\d{2})\.(\d{4})/);
   if (deMatch) return `${deMatch[3]}-${deMatch[2]}-${deMatch[1]}`;
   // Fallback: let JS parse (e.g. "April 17, 2026")
@@ -508,8 +508,6 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
 
 // ─── App-Routen ───────────────────────────────────────────────────────────────
 
-const NO_SYNC = { syncing: false, lastSync: null, error: null };
-
 app.get('/api/app/bootstrap', requireAuth, asyncRoute(async (_req, res) => {
   const [pitchList, guests, requests, settings, blocks, prices] = await Promise.all([
     loadPitches(), loadGuests(), loadBookingRequests(), loadSettings(), loadBlocks(), repo.listPrices(),
@@ -525,17 +523,13 @@ app.get('/api/app/bootstrap', requireAuth, asyncRoute(async (_req, res) => {
     today,
     settings,
     resendConfigured: isResendConfigured(),
-    sync: NO_SYNC,
   });
 }));
-
-// Kompatibilität mit älteren Clients – es gibt keinen Hintergrund-Sync mehr.
-app.get('/api/app/sync-status', requireAuth, (_req, res) => res.json(NO_SYNC));
 
 app.get('/api/app/pitches', requireAuth, asyncRoute(async (req, res) => {
   const refDate = normalizeDateOnly(req.query.date) || todayString();
   const [pitchList, guests, requests, blocks] = await Promise.all([loadPitches(), loadGuests(), loadBookingRequests(), loadBlocks()]);
-  res.json({ pitches: computePitches(pitchList, guests, requests, blocks, refDate), sync: NO_SYNC });
+  res.json({ pitches: computePitches(pitchList, guests, requests, blocks, refDate) });
 }));
 
 app.get('/api/app/week', requireAuth, asyncRoute(async (req, res) => {

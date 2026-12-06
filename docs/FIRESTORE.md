@@ -1,7 +1,7 @@
 # Firestore & Firebase Auth
 
-Camping-App und Website teilen sich **eine** Firestore-Datenbank. Google Sheets,
-Apps Script und die lokalen `store.json`-Dateien werden nicht mehr verwendet.
+Camping-App und Website teilen sich **eine** Firestore-Datenbank (`crowforge-platform`, `(default)`,
+europe-west1).
 
 Die Datenbank `(default)` im Projekt wird **mit anderen Projekten geteilt**. Deshalb:
 
@@ -23,9 +23,9 @@ Die Datenbank `(default)` im Projekt wird **mit anderen Projekten geteilt**. Des
 | Collection / Dokument (ohne Präfix `camping_`) | Inhalt | Schreibt |
 |---|---|---|
 | `inquiries/{id}` | Buchungs- (`type: booking`) und Kontaktanfragen (`type: contact`). `status`: `new` \| `confirmed` \| `cancelled` \| `done`. Datumsfelder `arrival`/`departure` als `YYYY-MM-DD`, `createdAt` als ISO. Buchungen: `preferredPitchZone`, `preferredPitchNumber`. | Website (neu), beide (Status/Antwort) |
-| `guests/{id}` | Eingecheckte Gäste (früher Sheet „Camping“). `stellplatzZone` (`wiese1`, `see`, …), `stellplatznummer`, `arrival`, `departure`, `paid`, `notes`. Check-out löscht das Dokument. | App |
+| `guests/{id}` | Eingecheckte Gäste. `stellplatzZone` (`wiese1`, `see`, …), `stellplatznummer`, `arrival`, `departure`, `paid`, `notes`. Check-out löscht das Dokument. | App |
 | `pitches/{zone-nummer}` | Stellplätze: `zone`, `zoneLabel`, `number`, `status` (Grundstatus), `active`. | Website-Admin |
-| `blocks/{id}` | Manuelle Sperren mit Zeitraum (`zone`, `number`, `status`, `from`, `to`). Aus der Migration der datierten „Spots“-Zeilen. | Migration / manuell |
+| `blocks/{id}` | Manuelle Sperren mit Zeitraum (`zone`, `number`, `status`, `from`, `to`). | manuell |
 | `prices/{key}` | Preise inkl. `sort`. | Website-Admin |
 | `settings/main` | `siteName`, `bookingRecipientEmail`, `bookingPhone`, `senderName`, `cc`. **Kein Passwort.** | beide |
 | `pages/{lang}_{slug}` | Überschriebene Seiteninhalte (HTML). | Website-Admin |
@@ -36,54 +36,32 @@ Belegung eines Stellplatzes = Gast (`occupied`) + bestätigte Buchung (`reserved
 Beim Einchecken aus einer Buchung setzt die App die Anfrage auf `done` (der Gast mit `bookingId`
 ersetzt die Reservierung). Bestätigen und Einchecken prüfen Überschneidungen und liefern `409`,
 wenn der Platz im Zeitraum vergeben ist; mit `force: true` kann bewusst übersteuert werden.
-Es gibt keine separat gepflegte „Spots“-Liste mehr, die auseinanderlaufen kann.
+Es gibt keine separat gepflegte Belegungsliste, die auseinanderlaufen kann.
 
 Bild-Uploads der Website liegen im Cloud-Storage-Bucket (`STORAGE_BUCKET`) unter `uploads/`
 und werden über `/uploads/<datei>` vom Server ausgeliefert.
 
-## Umstellung (einmalig)
+## Einrichtung / Betrieb
 
 Voraussetzung: `gcloud` mit eigenem Login, keine Service-Account-Keys.
 
 ```bash
 gcloud auth application-default login
 export FIREBASE_PROJECT_ID=crowforge-platform
-# FIRESTORE_DATABASE_ID nicht setzen → (default)
 ```
 
-0. **Absichern (geteilte DB!):** Point-in-time recovery und Delete protection einschalten,
-   täglichen Backup-Plan anlegen:
-   ```bash
-   gcloud firestore databases update --database="(default)" --enable-pitr --delete-protection --project crowforge-platform
-   gcloud firestore backups schedules create --database="(default)" --recurrence=daily --retention=7d --project crowforge-platform
-   ```
-1. **Firebase aktivieren und Auth einschalten:** In der Cloud-Konsole bei Firestore auf „Enable Firebase“
-   klicken (bzw. console.firebase.google.com → Projekt hinzufügen → bestehendes Projekt `crowforge-platform`
-   wählen). Das fügt nur Firebase-Dienste hinzu; Firestore-Daten und die bestehenden Rules (deny-all)
-   bleiben unverändert, Rules ändern sich erst beim Veröffentlichen/Deployen. Danach in der Firebase-Konsole
-   Authentication → Sign-in method → E-Mail/Passwort aktivieren. Den Web-API-Key (`FIREBASE_WEB_API_KEY`)
-   findest du unter Projekteinstellungen → Allgemein. In der Firebase-Konsole die Rules nicht anfassen.
-2. **Admin anlegen:** `npm run create-admin -- admin@deine-domain.at` (Passwort wird abgefragt).
-3. **Rules prüfen (nicht deployen):** sicherstellen, dass die bestehenden Rules `camping_*` nicht für Clients öffnen.
-4. **Migration testen (Dry-Run):**
-   ```bash
-   gsutil cp gs://<website-bucket>/data/store.json ./website.store.json   # falls vorhanden
-   npm run migrate -- --sheet-url "<Apps-Script-URL>" --website-store ./website.store.json
-   ```
-5. **Schreiben:** gleicher Befehl mit `--apply`. Mehrfach ausführbar, bestehende Dokumente
-   werden übersprungen (`--overwrite` erzwingt Überschreiben).
-6. **Deployen** (beide Services, Region `europe-west1`, Services `camping-app` und `camping-website`):
-   ```
-   pwsh ./deploy/google-cloud/deploy.ps1 -FirebaseWebApiKey <key> -AdminEmail <mail>            # Camping-App
-   pwsh ./deploy/google-cloud/deploy.ps1 -BucketName <state-bucket> -FirebaseWebApiKey <key> -AdminEmail <mail>  # Website
-   ```
-   Bestehende Variablen/Secrets (z. B. `RESEND_API_KEY`) bleiben erhalten. Der Service `campiing-app`
-   (Tippfehler-Duplikat) wird nicht angefasst – nach dem Test prüfen und ggf. löschen.
-7. **Aufräumen:** Zeile `adminPassword` im Sheet „Einstellungen“ löschen, Apps-Script-Deployment
-   deaktivieren, Sheet archivieren. Das alte Admin-Passwort gilt als kompromittiert.
-
-Zwischen Schritt 5 und 6 eingehende Anfragen landen noch im Sheet. Daher Schritt 5 direkt vor
-Schritt 6 erneut ausführen (idempotent), oder kurz nach dem Deploy noch einmal.
+- **Absicherung:** Point-in-time recovery, Delete protection und tägliches Backup (7 Tage) sind aktiv.
+  Prüfen: `gcloud firestore databases describe --database="(default)"`.
+- **Auth:** Firebase Authentication mit E-Mail/Passwort. Web-API-Key unter Projekteinstellungen → Allgemein.
+  In der Firebase-Konsole die Rules nicht anfassen.
+- **Admin anlegen:** `npm run create-admin -- admin@deine-domain.at` (Passwort wird abgefragt, ab 4 Zeichen).
+  Nicht in der Firebase-Konsole anlegen: dort fehlt der Claim und kurze Passwörter gehen nicht.
+- **Deploy** (Region `europe-west1`, Services `camping-app` und `camping-website`):
+  ```
+  pwsh ./deploy/google-cloud/deploy.ps1 -FirebaseWebApiKey <key> -AdminEmail <mail>            # Camping-App
+  pwsh ./deploy/google-cloud/deploy.ps1 -BucketName <bucket> -FirebaseWebApiKey <key> -AdminEmail <mail>  # Website
+  ```
+  Bestehende Variablen/Secrets (z. B. `RESEND_API_KEY`) bleiben erhalten.
 
 ## Lokal entwickeln
 

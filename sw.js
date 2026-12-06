@@ -31,17 +31,18 @@ self.addEventListener('fetch', (event) => {
   if (event.request.url.includes('/api/')) {
     return event.respondWith(fetch(event.request));
   }
-  // Static assets: cache-first, update in background
+  // Nur GET cachen
+  if (event.request.method !== 'GET') return;
+  // Statische Dateien: Network-first (neue Versionen sofort), Cache nur offline
   event.respondWith(
-    caches.match(event.request).then(cached => {
-      const networkFetch = fetch(event.request).then(response => {
+    fetch(event.request)
+      .then(response => {
         if (response.ok) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
         }
         return response;
-      }).catch(() => cached || Response.error());
-      return cached || networkFetch;
-    })
+      })
+      .catch(() => caches.match(event.request))
   );
 });
