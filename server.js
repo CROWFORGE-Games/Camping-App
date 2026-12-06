@@ -76,8 +76,33 @@ const loadPitches = async () => {
       zone: normalizePitchZone(p.zone),
       zoneLabel: p.zoneLabel || zoneLabelForZone(normalizePitchZone(p.zone)),
       number: Number(p.number),
+      // Grundstatus aus dem Website-Admin ("reserved"/"occupied" = dauerhaft vergeben)
+      baseStatus: ['reserved', 'occupied'].includes(String(p.status || '').toLowerCase()) ? String(p.status).toLowerCase() : 'free',
     }))
     .sort((a, b) => (a.zone === b.zone ? a.number - b.number : a.zone.localeCompare(b.zone, 'de')));
+};
+
+// Manuelle Sperren (Collection blocks) – gleiche Semantik wie auf der Website:
+// nur "from" → ein Tag, ohne Datum → dauerhaft.
+const loadBlocks = async () =>
+  (await repo.listBlocks())
+    .map((b) => ({
+      id: b.id,
+      zone: normalizePitchZone(b.zone),
+      number: Number(b.number || 0),
+      from: normalizeDateOnly(b.from),
+      to: normalizeDateOnly(b.to),
+      note: String(b.note || b.reason || '').trim(),
+      status: String(b.status || '').trim().toLowerCase(),
+    }))
+    .filter((b) => b.zone && b.number && !['free', 'frei', '0'].includes(b.status));
+
+const blockCovers = (block, dateStr) => {
+  const from = block.from || block.to;
+  let to = block.to || block.from;
+  if (!from && !to) return true;
+  if (!to || to <= from) to = addDaysToDateString(from, 1);
+  return from <= dateStr && dateStr < to;
 };
 
 // ─── Datums-Hilfsfunktionen ───────────────────────────────────────────────────
@@ -165,6 +190,7 @@ const normalizeGuest = (row) => ({
   email: String(row.email || '').trim(),
   phone: String(row.phone || '').trim(),
   stellplatz: String(row.stellplatz || '').trim(),
+  stellplatzZone: normalizePitchZone(row.stellplatzZone || row.stellplatz),
   stellplatznummer: Number(row.stellplatznummer || 0),
   arrival: normalizeDateOnly(row.arrival || ''),
   departure: normalizeDateOnly(row.departure || ''),
@@ -216,7 +242,14 @@ const loadBookingRequests = async () =>
 
 // ─── Stellplätze berechnen ────────────────────────────────────────────────────
 
-const computePitches = (pitches, guests, requests, refDate) => {
+// Bestätigte Buchungen, die (noch) keinen eingecheckten Gast haben
+const openConfirmedRequests = (requests, guests) => {
+  const checkedIn = new Set(guests.map((g) => g.bookingId).filter(Boolean));
+  return requests.filter((r) => r.status === 'confirmed' && !checkedIn.has(r.id));
+};
+
+const computePitches = (pitches, guests, allRequests, blocks, refDate) => {
+  const requests = openConfirmedRequests(allRequests, guests);
 
   const occupiedMap = new Map();
   for (const g of guests) {
@@ -225,7 +258,7 @@ const computePitches = (pitches, guests, requests, refDate) => {
     const departure = normalizeDateOnly(g.departure);
     if (!arrival || !departure) continue;
     if (arrival <= refDate && departure > refDate) {
-      const key = `${normalizePitchZone(g.stellplatz)}:${g.stellplatznummer}`;
+      const key = `${g.stellplatzZone}:${g.stellplatznummer}`;
       occupiedMap.set(key, g);
     }
   }
@@ -256,6 +289,11 @@ const computePitches = (pitches, guests, requests, refDate) => {
     list.sort((a, b) => normalizeDateOnly(a.arrival).localeCompare(normalizeDateOnly(b.arrival)));
   }
 
+  const blockedMap = new Map();
+  for (const b of blocks) {
+    if (blockCovers(b, refDate)) blockedMap.set(`${b.zone}:${b.number}`, b);
+  }
+
   return pitches.map(pitch => {
     const key = `${pitch.zone}:${pitch.number}`;
     const futureList = futureMap.get(key) || [];
@@ -263,6 +301,10 @@ const computePitches = (pitches, guests, requests, refDate) => {
     if (occupiedMap.has(key)) {
       // Eingecheckt → Belegt
       return { ...pitch, status: 'occupied', currentGuest: occupiedMap.get(key), nextBooking };
+    } else if (blockedMap.has(key) || (pitch.baseStatus && pitch.baseStatus !== 'free')) {
+      // Gesperrt (Sperre im Zeitraum oder Grundstatus im Website-Admin)
+      const block = blockedMap.get(key);
+      return { ...pitch, status: 'blocked', currentGuest: null, nextBooking: null, block: block ? { note: block.note, to: block.to } : { note: 'Grundstatus', to: '' } };
     } else if (reservedMap.has(key)) {
       // Buchungszeitraum läuft, noch nicht eingecheckt → Reserviert
       return { ...pitch, status: 'reserved', currentGuest: null, nextBooking: reservedMap.get(key) };
@@ -273,7 +315,10 @@ const computePitches = (pitches, guests, requests, refDate) => {
   });
 };
 
-const computeWeekData = (totalPitches, guests, requests, fromDate) => {
+const computeWeekData = (pitchList, guests, allRequests, blocks, fromDate) => {
+  const requests = openConfirmedRequests(allRequests, guests);
+  const totalPitches = pitchList.length;
+  const permanentlyBlocked = pitchList.filter((p) => p.baseStatus && p.baseStatus !== 'free');
   const days = [];
   for (let i = 0; i < 7; i++) {
     const dateStr = addDaysToDateString(fromDate, i);
@@ -288,7 +333,7 @@ const computeWeekData = (totalPitches, guests, requests, fromDate) => {
     // Confirmed requests covering this day (full period), not already reflected by a checked-in guest
     const occupiedPitchKeys = new Set(presentGuests
       .filter(g => g.stellplatz && g.stellplatznummer)
-      .map(g => `${normalizePitchZone(g.stellplatz)}:${g.stellplatznummer}`)
+      .map(g => `${g.stellplatzZone}:${g.stellplatznummer}`)
     );
     const reservedRequests = requests.filter(r => {
       if (r.status !== 'confirmed' || !r.arrival || !r.departure) return false;
@@ -305,19 +350,54 @@ const computeWeekData = (totalPitches, guests, requests, fromDate) => {
       r.status === 'confirmed' && r.arrival === dateStr
     );
 
+    const blockedKeys = new Set(permanentlyBlocked.map((p) => `${p.zone}:${p.number}`));
+    blocks.filter((b) => blockCovers(b, dateStr)).forEach((b) => blockedKeys.add(`${b.zone}:${b.number}`));
+    occupiedPitchKeys.forEach((k) => blockedKeys.delete(k));
+
     days.push({
       date: dateStr,
       dayName,
       dayDate,
       occupied: presentGuests.length,
       reserved: reservedRequests.length,
-      free: Math.max(0, totalPitches - presentGuests.length - reservedRequests.length),
+      blocked: blockedKeys.size,
+      free: Math.max(0, totalPitches - presentGuests.length - reservedRequests.length - blockedKeys.size),
       arriving: arrivingBookings.length,
     });
   }
   return days;
 };
 
+
+// Überschneidungen eines neuen Gastes mit Gästen, Buchungen, Sperren, Grundstatus
+const overlaps = (aFrom, aTo, bFrom, bTo) => aFrom < (bTo || '9999-12-31') && aTo > bFrom;
+
+const findGuestConflicts = async (guest) => {
+  const [pitchList, guests, requests, blocks] = await Promise.all([loadPitches(), loadGuests(), loadBookingRequests(), loadBlocks()]);
+  const key = `${guest.stellplatzZone}:${guest.stellplatznummer}`;
+  const sameKey = (zone, number) => `${normalizePitchZone(zone)}:${Number(number)}` === key;
+  const conflicts = [];
+  const pitch = pitchList.find((p) => sameKey(p.zone, p.number));
+  if (pitch && pitch.baseStatus && pitch.baseStatus !== 'free') conflicts.push('dauerhaft gesperrt');
+  guests
+    .filter((g) => sameKey(g.stellplatzZone, g.stellplatznummer) && g.arrival && overlaps(guest.arrival, guest.departure, g.arrival, g.departure))
+    .forEach((g) => conflicts.push(`Gast ${g.name} (${formatDateDisplay(g.arrival)}–${formatDateDisplay(g.departure)})`));
+  openConfirmedRequests(requests, guests)
+    .filter((r) => r.id !== guest.bookingId && sameKey(r.preferredPitchZone, r.preferredPitchNumber) && r.arrival && r.departure)
+    .filter((r) => overlaps(guest.arrival, guest.departure, r.arrival, r.departure))
+    .forEach((r) => conflicts.push(`Buchung ${r.name} (${formatDateDisplay(r.arrival)}–${formatDateDisplay(r.departure)})`));
+  blocks
+    .filter((b) => sameKey(b.zone, b.number))
+    .filter((b) => {
+      const from = b.from || b.to;
+      let to = b.to || b.from;
+      if (!from && !to) return true;
+      if (!to || to <= from) to = addDaysToDateString(from, 1);
+      return overlaps(guest.arrival, guest.departure, from, to);
+    })
+    .forEach((b) => conflicts.push(`Sperre${b.note ? ` „${b.note}“` : ''}`));
+  return conflicts;
+};
 
 // ─── E-Mail per SMTP (lib/mailer.js) ─────────────────────────────────────────
 
@@ -420,15 +500,16 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
 // ─── App-Routen ───────────────────────────────────────────────────────────────
 
 app.get('/api/app/bootstrap', requireAuth, asyncRoute(async (_req, res) => {
-  const [pitchList, guests, requests, settings] = await Promise.all([
-    loadPitches(), loadGuests(), loadBookingRequests(), loadSettings(),
+  const [pitchList, guests, requests, settings, blocks, prices] = await Promise.all([
+    loadPitches(), loadGuests(), loadBookingRequests(), loadSettings(), loadBlocks(), repo.listPrices(),
   ]);
   const today = todayString();
   res.json({
     guests,
     requests,
-    pitches: computePitches(pitchList, guests, requests, today),
-    weekData: computeWeekData(pitchList.length, guests, requests, today),
+    prices,
+    pitches: computePitches(pitchList, guests, requests, blocks, today),
+    weekData: computeWeekData(pitchList, guests, requests, blocks, today),
     weekFrom: today,
     today,
     settings,
@@ -438,14 +519,14 @@ app.get('/api/app/bootstrap', requireAuth, asyncRoute(async (_req, res) => {
 
 app.get('/api/app/pitches', requireAuth, asyncRoute(async (req, res) => {
   const refDate = normalizeDateOnly(req.query.date) || todayString();
-  const [pitchList, guests, requests] = await Promise.all([loadPitches(), loadGuests(), loadBookingRequests()]);
-  res.json({ pitches: computePitches(pitchList, guests, requests, refDate) });
+  const [pitchList, guests, requests, blocks] = await Promise.all([loadPitches(), loadGuests(), loadBookingRequests(), loadBlocks()]);
+  res.json({ pitches: computePitches(pitchList, guests, requests, blocks, refDate) });
 }));
 
 app.get('/api/app/week', requireAuth, asyncRoute(async (req, res) => {
   const fromDate = normalizeDateOnly(req.query.from) || todayString();
-  const [pitchList, guests, requests] = await Promise.all([loadPitches(), loadGuests(), loadBookingRequests()]);
-  res.json({ weekData: computeWeekData(pitchList.length, guests, requests, fromDate), weekFrom: fromDate });
+  const [pitchList, guests, requests, blocks] = await Promise.all([loadPitches(), loadGuests(), loadBookingRequests(), loadBlocks()]);
+  res.json({ weekData: computeWeekData(pitchList, guests, requests, blocks, fromDate), weekFrom: fromDate });
 }));
 
 // Gast einchecken (aus Buchung ODER manuell)
@@ -475,9 +556,23 @@ app.post('/api/app/guests', requireAuth, asyncRoute(async (req, res) => {
 
   if (!guest.name) return res.status(400).json({ error: 'Name ist erforderlich.' });
   if (!guest.stellplatz || !guest.stellplatznummer) return res.status(400).json({ error: 'Stellplatz ist erforderlich.' });
-  if (guest.departure && guest.departure <= guest.arrival) return res.status(400).json({ error: 'Abreise muss nach der Anreise liegen.' });
+  if (!guest.departure) return res.status(400).json({ error: 'Abreise ist erforderlich.' });
+  if (guest.departure <= guest.arrival) return res.status(400).json({ error: 'Abreise muss nach der Anreise liegen.' });
+
+  // Doppelbelegung verhindern (mit force=true bewusst übergehbar)
+  if (!body.force) {
+    const conflicts = await findGuestConflicts(guest);
+    if (conflicts.length > 0) {
+      return res.status(409).json({ error: `${guest.stellplatz} ${guest.stellplatznummer} ist im Zeitraum bereits vergeben: ${conflicts.join(', ')}.`, conflict: true });
+    }
+  }
+
+  const zoneLabel = (await loadPitches()).find((p) => p.zone === zone)?.zoneLabel;
+  if (zoneLabel) guest.stellplatz = zoneLabel;
 
   await repo.createGuest(guest);
+  // Eingecheckte Buchung ist erledigt → nicht mehr "Ankommend", keine Reservierung mehr
+  if (guest.bookingId) await repo.updateInquiry(guest.bookingId, { status: 'done', checkedInAt: guest.createdAt });
   res.status(201).json({ guest: normalizeGuest(guest) });
 }));
 
@@ -519,6 +614,20 @@ app.post('/api/app/requests/:id/reply', requireAuth, asyncRoute(async (req, res)
   const request = normalizeRequest(stored);
   if (!request.email) return res.status(400).json({ error: 'Keine E-Mail-Adresse vorhanden.' });
 
+  // Bestätigen: Doppelbuchung verhindern (mit force=true bewusst übergehbar)
+  if (action === 'confirm' && !req.body.force && request.preferredPitchZone && request.preferredPitchNumber && request.arrival && request.departure) {
+    const conflicts = await findGuestConflicts({
+      stellplatzZone: normalizePitchZone(request.preferredPitchZone),
+      stellplatznummer: request.preferredPitchNumber,
+      arrival: request.arrival,
+      departure: request.departure,
+      bookingId: request.id,
+    });
+    if (conflicts.length > 0) {
+      return res.status(409).json({ error: `${request.preferredPitch || 'Stellplatz'} ist im Zeitraum bereits vergeben: ${conflicts.join(', ')}.`, conflict: true });
+    }
+  }
+
   const subject = action === 'confirm'
     ? 'Buchungsbestätigung – Hiasen Hof am Thiersee'
     : action === 'cancel'
@@ -554,20 +663,29 @@ app.patch('/api/app/settings', requireAuth, asyncRoute(async (req, res) => {
 }));
 
 // Statische Dateien + SPA-Fallback (nur GET auf Nicht-API-Pfade)
-app.use(express.static(ROOT_DIR, {
-  index: false,
-  setHeaders: (res, filePath) => {
-    if (filePath.endsWith('sw.js')) res.setHeader('Cache-Control', 'no-cache');
-  },
-}));
+// Nur die Frontend-Dateien ausliefern – nie server.js, lib/, node_modules, package.json …
+const PUBLIC_FILES = ['app.js', 'styles.css', 'sw.js', 'manifest.json', 'index.html'];
+PUBLIC_FILES.forEach((file) => {
+  app.get(`/${file}`, (_req, res) => {
+    if (file === 'sw.js' || file === 'index.html') res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(path.join(ROOT_DIR, file));
+  });
+});
+app.use('/assets', express.static(path.join(ROOT_DIR, 'assets')));
 app.all('/api/*', (_req, res) => res.status(404).json({ error: 'Nicht gefunden.' }));
-app.get('*', (_req, res) => res.sendFile(path.join(ROOT_DIR, 'index.html')));
+app.get('*', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(path.join(ROOT_DIR, 'index.html'));
+});
 
 // Zentrale Fehlerbehandlung
 // eslint-disable-next-line no-unused-vars
 app.use((err, _req, res, _next) => {
   console.error('Fehler:', err);
-  res.status(500).json({ error: err.message || 'Interner Fehler.' });
+  if (res.headersSent) return;
+  // E-Mail-Fehler sind für den Benutzer relevant, sonst keine Interna nach außen geben
+  const message = /E-Mail|SMTP|Mail/i.test(String(err.message || '')) ? err.message : 'Interner Fehler.';
+  res.status(500).json({ error: message });
 });
 
 // ─── Start ────────────────────────────────────────────────────────────────────
