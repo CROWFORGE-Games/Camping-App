@@ -11,6 +11,7 @@ const state = {
   prices: [],
   settings: {},
   mailConfigured: false,
+  demoMode: false,
   today: null,         // Server-seitiges "heute" (Europe/Vienna)
   requestFilter: 'new',
   guestSearch: '',
@@ -32,6 +33,7 @@ const api = async (url, options = {}) => {
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      'X-Demo-Mode': state.demoMode ? '1' : '0',
       ...(options.headers || {}),
     },
     ...options,
@@ -172,7 +174,38 @@ const checkSession = async () => {
 
 // ─── Daten laden ──────────────────────────────────────────────────────────────
 
+const applyDemoMode = (data) => {
+  const next = Boolean(data.demoMode);
+  if (next !== state.demoMode) state.plan.data = null; // Belegungsplan des anderen Modus verwerfen
+  state.demoMode = next;
+  document.getElementById('demo-banner').classList.toggle('hidden', !next);
+  const toggle = document.getElementById('demo-toggle');
+  toggle.classList.toggle('is-on', next);
+  toggle.setAttribute('aria-checked', String(next));
+  document.getElementById('demo-reset-btn').classList.toggle('hidden', !next);
+  document.getElementById('demo-email').textContent = data.demoEmail || 'die hinterlegte Testadresse';
+  document.getElementById('set-sub-demo').textContent = next ? 'An – nur Testdaten sichtbar' : 'Aus';
+  document.getElementById('set-sub-demo').classList.toggle('is-on', next);
+};
+
+const setDemoMode = async (enabled, successMsg) => {
+  const buttons = ['demo-toggle', 'demo-reset-btn', 'demo-banner-off'].map((id) => document.getElementById(id));
+  buttons.forEach((b) => { b.disabled = true; });
+  try {
+    await api('/api/app/demo', { method: 'POST', body: JSON.stringify({ enabled }) });
+    state.guestSearch = '';
+    state.plan.data = null;
+    await refreshAll();
+    showToast(successMsg, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    buttons.forEach((b) => { b.disabled = false; });
+  }
+};
+
 const applyBootstrapData = (data) => {
+  applyDemoMode(data);
   state.guests = data.guests || [];
   state.requests = data.requests || [];
   state.pitches = data.pitches || [];
@@ -181,8 +214,6 @@ const applyBootstrapData = (data) => {
   state.prices = data.prices || [];
   state.pricesVersion = data.pricesVersion || '';
   state.mailConfigured = Boolean(data.mailConfigured);
-  state.guestMailDefaults = data.guestMailDefaults || {};
-  state.guestMailPlaceholders = data.guestMailPlaceholders || [];
   if (!state.plan.from) state.plan.from = addDays(state.today, -1);
   if (!state.taxMonth) state.taxMonth = addDays(state.today.slice(0, 7) + '-01', -1).slice(0, 7);
 };
@@ -190,6 +221,7 @@ const applyBootstrapData = (data) => {
 const loadBootstrap = async () => applyBootstrapData(await api('/api/app/bootstrap'));
 
 const loadPlan = async () => {
+  state.plan.days = planLayout().days;
   const { from, days } = state.plan;
   state.plan.data = await api(`/api/app/occupancy?from=${from}&days=${days}`);
 };
@@ -230,7 +262,7 @@ const switchTab = async (tab) => {
   updateNavIndicator();
   window.scrollTo({ top: 0 });
   renderActiveTab();
-  if (tab === 'plan' && !state.plan.data) {
+  if (tab === 'plan' && (!state.plan.data || planLayout().days !== state.plan.days)) {
     try { await loadPlan(); renderPlanTab(); } catch (err) { showToast(err.message, 'error'); }
   }
 };
@@ -357,11 +389,21 @@ on('scroll-to', (el) => document.getElementById(el.dataset.target)?.scrollIntoVi
 
 // ─── TAB: BELEGUNG ────────────────────────────────────────────────────────────
 
-const PLAN_COL = 34; // px je Tag
+// Mobil 14 Tage à 34 px (scrollbar); auf großen Bildschirmen so viele Tage, wie in die Breite passen
+const PLAN_LABEL = 56; // px, Spalte „Platz“
+const planLayout = () => {
+  if (!window.matchMedia('(min-width: 768px)').matches) return { days: 14, col: 34 };
+  const box = document.getElementById('tab-content');
+  const style = getComputedStyle(box);
+  const width = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - PLAN_LABEL - 20; // 20 = Rahmen + Scrollleiste
+  const days = Math.max(14, Math.min(42, Math.floor(width / 40)));
+  return { days, col: Math.max(34, Math.floor(width / days)) };
+};
 
 const renderPlanTab = () => {
   const panel = document.getElementById('tab-plan');
   const { from, days, zone, data } = state.plan;
+  const PLAN_COL = planLayout().col;
   const dates = Array.from({ length: days }, (_, i) => addDays(from, i));
   const zones = [...new Map(state.pitches.map((p) => [p.zone, p.zoneLabel || p.zone]))];
   const rows = (data?.pitches || []).filter((p) => zone === 'all' || p.zone === zone);
@@ -410,10 +452,10 @@ const renderPlanTab = () => {
     <div class="plan-legend">
       <span><i class="plan-dot plan-guest"></i>Gast</span><span><i class="plan-dot plan-guest is-unpaid"></i>offen</span>
       <span><i class="plan-dot plan-booking"></i>Reserviert</span><span><i class="plan-dot plan-block"></i>Gesperrt</span>
-      <span class="muted">Freies Feld antippen = Gast/Reservierung</span>
+      <span class="muted">Freies Feld wählen = Gast/Reservierung</span>
     </div>
     ${!data ? '<p class="muted-line">Lade Belegung…</p>' : `
-    <div class="plan-scroll">
+    <div class="plan-scroll" style="--plan-col:${PLAN_COL}px">
       <div class="plan-grid">
         <div class="plan-row plan-head"><div class="plan-label">Platz</div><div class="plan-days" style="width:${days * PLAN_COL}px">${head}</div></div>
         <div class="plan-row plan-free"><div class="plan-label">frei</div><div class="plan-days" style="width:${days * PLAN_COL}px">${freePerDay.map((n) => `<div class="plan-day"><b>${n}</b></div>`).join('')}</div></div>
@@ -427,6 +469,18 @@ const renderPlanTab = () => {
     reloadPlan();
   });
 };
+
+// Fensterbreite geändert: Spalten anpassen, bei anderer Tageszahl neu laden
+let _planResizeTimer = null;
+window.addEventListener('resize', () => {
+  if (state.activeTab !== 'plan' || !state.plan.data) return;
+  clearTimeout(_planResizeTimer);
+  _planResizeTimer = setTimeout(() => {
+    if (state.activeTab !== 'plan') return;
+    if (planLayout().days !== state.plan.days) reloadPlan();
+    else renderPlanTab();
+  }, 150);
+});
 
 const reloadPlan = async () => {
   try { await loadPlan(); renderPlanTab(); } catch (err) { showToast(err.message, 'error'); }
@@ -1118,48 +1172,26 @@ const bindModalEvents = () => {
 
 // ─── MODAL: EINSTELLUNGEN ─────────────────────────────────────────────────────
 
-const GUEST_MAIL_INPUTS = {
-  guestMailSubjectDe: 'set-guest-subject-de',
-  guestMailTextDe: 'set-guest-text-de',
-  guestMailSubjectEn: 'set-guest-subject-en',
-  guestMailTextEn: 'set-guest-text-en',
-};
+let settingsEditor = null;
 
-const fillGuestMailInputs = (values = {}) => {
-  Object.entries(GUEST_MAIL_INPUTS).forEach(([key, id]) => {
-    document.getElementById(id).value = values[key] || '';
+const initSettingsEditor = () => {
+  settingsEditor = SettingsEditor.mount(document.getElementById('settings-editor'), {
+    load: () => api('/api/app/settings'),
+    save: (changes) => api('/api/app/settings', { method: 'PATCH', body: JSON.stringify(changes) }),
+    onSettings: (settings) => { state.settings = settings; },
+    changePassword: async (currentPassword, newPassword) => {
+      const data = await api('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) });
+      if (data?.token) setToken(data.token); // alte Sessions sind widerrufen
+    },
   });
-  document.getElementById('guest-mail-placeholders').textContent = (state.guestMailPlaceholders || []).join(', ');
+  settingsEditor.group('Betrieb').prepend(document.getElementById('settings-prices'));
+  settingsEditor.group('System').prepend(document.getElementById('settings-demo'));
 };
 
-const openSettingsModal = async () => {
-  // Sofort mit gecachten Werten öffnen
-  const s = state.settings || {};
-  document.getElementById('set-sender-name').value = s.senderName || '';
-  document.getElementById('set-cc').value           = s.cc || '';
-  document.getElementById('set-receipt-header').value = s.receiptHeader || '';
-  document.getElementById('set-receipt-footer').value = s.receiptFooter || '';
-  fillGuestMailInputs(s);
-  document.getElementById('settings-status').style.display = 'none';
-  document.getElementById('pw-status').style.display = 'none';
-  document.getElementById('pw-form').reset();
-  document.getElementById('pw-current').classList.remove('input-error');
-  const pwErr = document.getElementById('pw-current-error');
-  if (pwErr) pwErr.style.display = 'none';
+const openSettingsModal = () => {
+  settingsEditor.collapse(); // immer mit zugeklappter Übersicht starten
   document.getElementById('settings-overlay').classList.remove('hidden');
-
-  // Aktuelle Einstellungen im Hintergrund nachladen
-  try {
-    const data = await api('/api/app/bootstrap');
-    if (data.settings) {
-      state.settings = data.settings;
-      // Nur aktualisieren wenn Modal noch offen ist
-      if (!document.getElementById('settings-overlay').classList.contains('hidden')) {
-        document.getElementById('set-sender-name').value = data.settings.senderName || '';
-        document.getElementById('set-cc').value           = data.settings.cc || '';
-      }
-    }
-  } catch { /* gecachte Werte bleiben */ }
+  settingsEditor.refresh().catch((err) => showToast(err.message, 'error'));
 };
 
 const closeSettingsModal = () => {
@@ -1167,6 +1199,7 @@ const closeSettingsModal = () => {
 };
 
 const bindSettingsEvents = () => {
+  initSettingsEditor();
   document.getElementById('settings-btn').addEventListener('click', openSettingsModal);
   document.getElementById('settings-close').addEventListener('click', closeSettingsModal);
   document.getElementById('settings-overlay').addEventListener('click', (e) => {
@@ -1178,97 +1211,12 @@ const bindSettingsEvents = () => {
     if (confirm('Wirklich abmelden?')) logout();
   });
 
-  // Bestätigungsmail: Standardtext einsetzen
-  document.getElementById('guest-mail-reset').addEventListener('click', () => {
-    fillGuestMailInputs(state.guestMailDefaults || {});
-    showToast('Standardtext eingesetzt – zum Übernehmen speichern', 'success');
-  });
+  // Demomodus
+  document.getElementById('demo-toggle').addEventListener('click', () =>
+    setDemoMode(!state.demoMode, state.demoMode ? 'Demomodus beendet' : 'Demomodus aktiviert'));
+  document.getElementById('demo-reset-btn').addEventListener('click', () => setDemoMode(true, 'Testdaten zurückgesetzt'));
+  document.getElementById('demo-banner-off').addEventListener('click', () => setDemoMode(false, 'Demomodus beendet'));
 
-  // Einstellungen speichern
-  document.getElementById('settings-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const btn = e.target.querySelector('[type="submit"]');
-    const statusEl = document.getElementById('settings-status');
-    btn.disabled = true;
-    statusEl.style.display = 'none';
-    try {
-      const data = await api('/api/app/settings', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          senderName: document.getElementById('set-sender-name').value.trim(),
-          cc:         document.getElementById('set-cc').value.trim(),
-          receiptHeader: document.getElementById('set-receipt-header').value.trim(),
-          receiptFooter: document.getElementById('set-receipt-footer').value.trim(),
-          ...Object.fromEntries(Object.entries(GUEST_MAIL_INPUTS).map(([key, id]) => [key, document.getElementById(id).value.trim()])),
-        }),
-      });
-      state.settings = data.settings;
-      statusEl.style.display = 'block';
-      statusEl.className = 'form-status success';
-      statusEl.textContent = '✓ Einstellungen gespeichert';
-      showToast('Einstellungen gespeichert', 'success');
-    } catch (err) {
-      statusEl.style.display = 'block';
-      statusEl.className = 'form-status error';
-      statusEl.textContent = err.message;
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  // Passwort ändern
-  document.getElementById('pw-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const btn = e.target.querySelector('[type="submit"]');
-    const statusEl = document.getElementById('pw-status');
-    const newPw = document.getElementById('pw-new').value;
-    const confirmPw = document.getElementById('pw-confirm').value;
-    statusEl.style.display = 'none';
-
-    if (newPw !== confirmPw) {
-      statusEl.style.display = 'block';
-      statusEl.className = 'form-status error';
-      statusEl.textContent = 'Passwörter stimmen nicht überein.';
-      return;
-    }
-
-    const pwCurrentEl = document.getElementById('pw-current');
-    pwCurrentEl.classList.remove('input-error');
-    btn.disabled = true;
-    try {
-      const pwData = await api('/api/auth/change-password', {
-        method: 'POST',
-        body: JSON.stringify({
-          currentPassword: pwCurrentEl.value,
-          newPassword: newPw,
-        }),
-      });
-      if (pwData?.token) setToken(pwData.token); // alte Sessions sind widerrufen
-      e.target.reset();
-      pwCurrentEl.classList.remove('input-error');
-      const pwErrEl = document.getElementById('pw-current-error');
-      if (pwErrEl) pwErrEl.style.display = 'none';
-      statusEl.style.display = 'block';
-      statusEl.className = 'form-status success';
-      statusEl.textContent = '✓ Passwort erfolgreich geändert';
-      showToast('Passwort geändert', 'success');
-    } catch (err) {
-      // Aktuelles-Passwort-Feld immer rot markieren (Validierung vorher fängt andere Fehler ab)
-      pwCurrentEl.classList.add('input-error');
-      pwCurrentEl.focus();
-      // Fehlermeldung direkt unter dem Feld anzeigen
-      const pwCurrentError = document.getElementById('pw-current-error');
-      if (pwCurrentError) {
-        pwCurrentError.textContent = err.message;
-        pwCurrentError.style.display = 'block';
-      }
-      statusEl.style.display = 'block';
-      statusEl.className = 'form-status error';
-      statusEl.textContent = err.message;
-    } finally {
-      btn.disabled = false;
-    }
-  });
 };
 
 // ─── INIT ─────────────────────────────────────────────────────────────────────

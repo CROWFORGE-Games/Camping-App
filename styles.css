@@ -893,15 +893,6 @@ a.btn-icon { text-decoration: none; }
   color: var(--text);
 }
 
-.settings-section-title {
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-soft);
-  margin-bottom: 0.6rem;
-}
-
 /* ─── Toast ──────────────────────────────────────────────────────────────── */
 #toast-container {
   position: fixed;
@@ -970,6 +961,21 @@ a.btn-icon { text-decoration: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ─── Utility ────────────────────────────────────────────────────────────── */
+.demo-banner {
+  position: sticky;
+  top: var(--header-height);
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 1rem;
+  background: var(--sun-light);
+  border-bottom: 1px solid var(--sun);
+  color: var(--text);
+  font-size: 0.78rem;
+}
+
 .config-warning {
   background: var(--sun-light);
   color: var(--sun);
@@ -1143,14 +1149,14 @@ button.chip { cursor: pointer; }
   font-size: 0.7rem; font-weight: 700; display: flex; align-items: center; padding-left: 0.4rem;
 }
 .plan-days { display: flex; }
-.plan-day { width: 34px; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 0.62rem; color: var(--text-muted); line-height: 1.1; }
+.plan-day { width: var(--plan-col, 34px); flex-shrink: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 0.62rem; color: var(--text-muted); line-height: 1.1; }
 .plan-day b { font-size: 0.78rem; color: var(--text); }
 .plan-day.is-weekend { background: rgba(22,48,57,0.04); }
 .plan-day.is-today { background: var(--lake-light); }
 .plan-day.is-today b { color: var(--lake); }
 .plan-track { position: relative; display: flex; }
 .plan-track.is-blocked { background: repeating-linear-gradient(45deg, transparent 0 6px, rgba(22,48,57,0.08) 6px 8px); }
-.plan-cell { width: 34px; flex-shrink: 0; height: 100%; border-right: 1px solid rgba(22,48,57,0.05); }
+.plan-cell { width: var(--plan-col, 34px); flex-shrink: 0; height: 100%; border-right: 1px solid rgba(22,48,57,0.05); }
 .plan-cell.is-today { background: rgba(45,112,130,0.08); }
 .plan-cell:hover { background: var(--forest-light); }
 .plan-bar {
@@ -1211,3 +1217,69 @@ button.chip { cursor: pointer; }
 
 /* ─── Preise & Regeln (Editor-Stile kommen aus price-editor.js) ─── */
 .modal-wide { max-width: 760px; }
+
+/* Einstellungen: Aussehen der Bereiche kommt aus settings-editor.js */
+.set-logout { color: var(--red); }
+
+/* ═══ Große Bildschirme ════════════════════════════════════════════════════ */
+/* Tablet: volle Breite, mehrspaltige Listen, Navigation bleibt unten */
+@media (min-width: 768px) {
+  .app-header { padding: 0 1.5rem; }
+  .app-header-brand { margin-right: auto; }
+  .demo-banner { padding: 0.5rem 1.5rem; }
+  .tab-content { max-width: none; }
+
+  #tab-today { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem 1.5rem; align-items: start; }
+  #tab-today > :not(section), #tab-today > section:last-of-type { grid-column: 1 / -1; }
+  #tab-today > section:last-of-type .list,
+  #guest-list-body .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+
+  #tab-requests .stack { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 0.75rem; align-items: start; }
+
+  .search-wrap, .tax-head { max-width: 480px; }
+  .stat-row-3 { max-width: 760px; }
+
+  .plan-date { width: auto; color: inherit; }
+  .plan-date::-webkit-datetime-edit { display: inline-block; }
+  .plan-range { flex: none; min-width: 9rem; }
+  /* Plan scrollt in sich, damit Tage und „frei“-Zeile sichtbar bleiben */
+  .plan-scroll { overflow: auto; max-height: calc(100svh - var(--header-height) - var(--nav-height) - 11rem); }
+  .demo-banner:not(.hidden) ~ .tab-content .plan-scroll { max-height: calc(100svh - var(--header-height) - var(--nav-height) - 14rem); }
+  .plan-free { position: sticky; top: 38px; z-index: 3; }
+}
+
+/* Desktop: Navigation als Seitenleiste */
+@media (min-width: 1024px) {
+  :root { --sidebar-width: 208px; }
+  .tab-content { margin: 0 0 0 var(--sidebar-width); width: auto; padding: 1.5rem 2rem 2rem; }
+  .demo-banner { margin-left: var(--sidebar-width); padding: 0.5rem 2rem; }
+
+  .bottom-nav {
+    top: var(--header-height); right: auto; bottom: 0; left: 0;
+    width: var(--sidebar-width); height: auto; max-width: none; transform: none;
+    flex-direction: column; align-items: stretch; gap: 0.25rem;
+    padding: 1rem 0.75rem;
+    border: none; border-right: 1px solid var(--line); border-radius: 0;
+    background: var(--surface);
+  }
+  .nav-indicator { display: none; }
+  .nav-btn {
+    flex: none; flex-direction: row; justify-content: flex-start; gap: 0.75rem;
+    padding: 0.7rem 0.85rem; border-radius: var(--radius-md);
+    font-size: 0.9rem; font-weight: 600; color: var(--text-soft);
+  }
+  .nav-btn:hover { background: var(--line); }
+  .nav-btn.is-active { background: var(--forest-light); }
+
+  .plan-scroll { max-height: calc(100svh - var(--header-height) - 11rem); }
+  .demo-banner:not(.hidden) ~ .tab-content .plan-scroll { max-height: calc(100svh - var(--header-height) - 14rem); }
+
+  .row-card:has(> .row-main:hover) { border-color: var(--line-strong); box-shadow: var(--shadow-sm); }
+}
+
+/* Breit: Ankünfte, Abreisen und Gäste nebeneinander */
+@media (min-width: 1280px) {
+  #tab-today { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #tab-today > section:last-of-type { grid-column: auto; }
+  #tab-today > section:last-of-type .list { display: flex; }
+}
