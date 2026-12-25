@@ -77,6 +77,12 @@
     </button>
   </header>
 
+  <!-- Demomodus-Hinweis -->
+  <div id="demo-banner" class="demo-banner hidden" role="status">
+    <span><strong>Demomodus</strong> – nur Testdaten, echte Gäste und Anfragen sind ausgeblendet</span>
+    <button type="button" class="btn btn-outline btn-sm" id="demo-banner-off">Beenden</button>
+  </div>
+
   <!-- Tab-Inhalt -->
   <main class="tab-content" id="tab-content">
 
@@ -342,6 +348,15 @@
     <!-- Preise -->
     <p class="settings-section-title">Preise</p>
     <button type="button" class="btn btn-outline btn-full" data-action="prices-open">Preise &amp; Regeln bearbeiten</button>
+
+    <!-- Demomodus -->
+    <p class="settings-section-title" style="margin-top:1.25rem">Demomodus</p>
+    <div class="toggle-row">
+      <span id="demo-toggle-label">Mit Testdaten ausprobieren</span>
+      <button type="button" class="toggle" id="demo-toggle" role="switch" aria-checked="false" aria-labelledby="demo-toggle-label"></button>
+    </div>
+    <p style="font-size:0.7rem;color:var(--text-muted);margin-top:0.35rem">Zeigt auf allen Geräten Beispiel-Gäste und -Anfragen statt der echten. Die Website bleibt davon unberührt. Antworten werden wirklich versendet, aber nur an <span id="demo-email"></span>. Preise und Einstellungen bleiben die echten. Beim Ausschalten werden die Testdaten gelöscht.</p>
+    <button type="button" class="btn btn-outline btn-full hidden" id="demo-reset-btn" style="margin-top:0.75rem">Testdaten zurücksetzen</button>
 
     <!-- E-Mail & Kontakt -->
     <p class="settings-section-title">E-Mail &amp; Kontakt</p>

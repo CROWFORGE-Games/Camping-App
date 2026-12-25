@@ -11,6 +11,7 @@ const state = {
   prices: [],
   settings: {},
   mailConfigured: false,
+  demoMode: false,
   today: null,         // Server-seitiges "heute" (Europe/Vienna)
   requestFilter: 'new',
   guestSearch: '',
@@ -32,6 +33,7 @@ const api = async (url, options = {}) => {
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      'X-Demo-Mode': state.demoMode ? '1' : '0',
       ...(options.headers || {}),
     },
     ...options,
@@ -172,7 +174,36 @@ const checkSession = async () => {
 
 // ─── Daten laden ──────────────────────────────────────────────────────────────
 
+const applyDemoMode = (data) => {
+  const next = Boolean(data.demoMode);
+  if (next !== state.demoMode) state.plan.data = null; // Belegungsplan des anderen Modus verwerfen
+  state.demoMode = next;
+  document.getElementById('demo-banner').classList.toggle('hidden', !next);
+  const toggle = document.getElementById('demo-toggle');
+  toggle.classList.toggle('is-on', next);
+  toggle.setAttribute('aria-checked', String(next));
+  document.getElementById('demo-reset-btn').classList.toggle('hidden', !next);
+  document.getElementById('demo-email').textContent = data.demoEmail || '';
+};
+
+const setDemoMode = async (enabled, successMsg) => {
+  const buttons = ['demo-toggle', 'demo-reset-btn', 'demo-banner-off'].map((id) => document.getElementById(id));
+  buttons.forEach((b) => { b.disabled = true; });
+  try {
+    await api('/api/app/demo', { method: 'POST', body: JSON.stringify({ enabled }) });
+    state.guestSearch = '';
+    state.plan.data = null;
+    await refreshAll();
+    showToast(successMsg, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    buttons.forEach((b) => { b.disabled = false; });
+  }
+};
+
 const applyBootstrapData = (data) => {
+  applyDemoMode(data);
   state.guests = data.guests || [];
   state.requests = data.requests || [];
   state.pitches = data.pitches || [];
@@ -190,6 +221,7 @@ const applyBootstrapData = (data) => {
 const loadBootstrap = async () => applyBootstrapData(await api('/api/app/bootstrap'));
 
 const loadPlan = async () => {
+  state.plan.days = planLayout().days;
   const { from, days } = state.plan;
   state.plan.data = await api(`/api/app/occupancy?from=${from}&days=${days}`);
 };
@@ -230,7 +262,7 @@ const switchTab = async (tab) => {
   updateNavIndicator();
   window.scrollTo({ top: 0 });
   renderActiveTab();
-  if (tab === 'plan' && !state.plan.data) {
+  if (tab === 'plan' && (!state.plan.data || planLayout().days !== state.plan.days)) {
     try { await loadPlan(); renderPlanTab(); } catch (err) { showToast(err.message, 'error'); }
   }
 };
@@ -357,11 +389,21 @@ on('scroll-to', (el) => document.getElementById(el.dataset.target)?.scrollIntoVi
 
 // ─── TAB: BELEGUNG ────────────────────────────────────────────────────────────
 
-const PLAN_COL = 34; // px je Tag
+// Mobil 14 Tage à 34 px (scrollbar); auf großen Bildschirmen so viele Tage, wie in die Breite passen
+const PLAN_LABEL = 56; // px, Spalte „Platz“
+const planLayout = () => {
+  if (!window.matchMedia('(min-width: 768px)').matches) return { days: 14, col: 34 };
+  const box = document.getElementById('tab-content');
+  const style = getComputedStyle(box);
+  const width = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - PLAN_LABEL - 20; // 20 = Rahmen + Scrollleiste
+  const days = Math.max(14, Math.min(42, Math.floor(width / 40)));
+  return { days, col: Math.max(34, Math.floor(width / days)) };
+};
 
 const renderPlanTab = () => {
   const panel = document.getElementById('tab-plan');
   const { from, days, zone, data } = state.plan;
+  const PLAN_COL = planLayout().col;
   const dates = Array.from({ length: days }, (_, i) => addDays(from, i));
   const zones = [...new Map(state.pitches.map((p) => [p.zone, p.zoneLabel || p.zone]))];
   const rows = (data?.pitches || []).filter((p) => zone === 'all' || p.zone === zone);
@@ -410,10 +452,10 @@ const renderPlanTab = () => {
     <div class="plan-legend">
       <span><i class="plan-dot plan-guest"></i>Gast</span><span><i class="plan-dot plan-guest is-unpaid"></i>offen</span>
       <span><i class="plan-dot plan-booking"></i>Reserviert</span><span><i class="plan-dot plan-block"></i>Gesperrt</span>
-      <span class="muted">Freies Feld antippen = Gast/Reservierung</span>
+      <span class="muted">Freies Feld wählen = Gast/Reservierung</span>
     </div>
     ${!data ? '<p class="muted-line">Lade Belegung…</p>' : `
-    <div class="plan-scroll">
+    <div class="plan-scroll" style="--plan-col:${PLAN_COL}px">
       <div class="plan-grid">
         <div class="plan-row plan-head"><div class="plan-label">Platz</div><div class="plan-days" style="width:${days * PLAN_COL}px">${head}</div></div>
         <div class="plan-row plan-free"><div class="plan-label">frei</div><div class="plan-days" style="width:${days * PLAN_COL}px">${freePerDay.map((n) => `<div class="plan-day"><b>${n}</b></div>`).join('')}</div></div>
@@ -427,6 +469,18 @@ const renderPlanTab = () => {
     reloadPlan();
   });
 };
+
+// Fensterbreite geändert: Spalten anpassen, bei anderer Tageszahl neu laden
+let _planResizeTimer = null;
+window.addEventListener('resize', () => {
+  if (state.activeTab !== 'plan' || !state.plan.data) return;
+  clearTimeout(_planResizeTimer);
+  _planResizeTimer = setTimeout(() => {
+    if (state.activeTab !== 'plan') return;
+    if (planLayout().days !== state.plan.days) reloadPlan();
+    else renderPlanTab();
+  }, 150);
+});
 
 const reloadPlan = async () => {
   try { await loadPlan(); renderPlanTab(); } catch (err) { showToast(err.message, 'error'); }
@@ -1177,6 +1231,12 @@ const bindSettingsEvents = () => {
     closeSettingsModal();
     if (confirm('Wirklich abmelden?')) logout();
   });
+
+  // Demomodus
+  document.getElementById('demo-toggle').addEventListener('click', () =>
+    setDemoMode(!state.demoMode, state.demoMode ? 'Demomodus beendet' : 'Demomodus aktiviert'));
+  document.getElementById('demo-reset-btn').addEventListener('click', () => setDemoMode(true, 'Testdaten zurückgesetzt'));
+  document.getElementById('demo-banner-off').addEventListener('click', () => setDemoMode(false, 'Demomodus beendet'));
 
   // Bestätigungsmail: Standardtext einsetzen
   document.getElementById('guest-mail-reset').addEventListener('click', () => {

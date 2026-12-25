@@ -8,6 +8,8 @@ param(
   [string]$FirestoreDatabaseId = "",
   [Parameter(Mandatory = $true)][string]$FirebaseWebApiKey,
   [string]$AdminEmail = "",
+  # Adresse für Testeinträge und Mails im Demomodus (ohne sie ist er nicht einschaltbar)
+  [string]$DemoEmail = "",
   # E-Mail per SMTP über das Postfach beim Hoster (all-inkl: Server aus der KAS-Übersicht des Postfachs)
   [string]$SmtpHost = "",
   [string]$SmtpPort = "465",
@@ -43,6 +45,7 @@ $envVars = [ordered]@{
   FIRESTORE_DATABASE_ID = "$FirestoreDatabaseId"
   FIREBASE_WEB_API_KEY = "$FirebaseWebApiKey"
   ADMIN_EMAIL = "$AdminEmail"
+  DEMO_EMAIL = "$DemoEmail"
   SMTP_HOST = "$SmtpHost"
   SMTP_PORT = "$SmtpPort"
   SMTP_USER = "$SmtpUser"

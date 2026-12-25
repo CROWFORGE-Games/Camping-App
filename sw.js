@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'hiasen-hof-v7';
+const CACHE_NAME = 'hiasen-hof-v8';
 const STATIC_ASSETS = [
   '/',
   '/index.html',

@@ -8,6 +8,7 @@ const crypto = require('crypto');
 
 const repo = require('./lib/repo');
 const authService = require('./lib/auth');
+const { DEMO_EMAIL, buildDemoData } = require('./lib/demo');
 const { projectId, databaseId } = require('./lib/firebase');
 
 // ─── Config ───────────────────────────────────────────────────────────────────
@@ -464,12 +465,15 @@ const findGuestConflicts = async (guest) => {
 
 const sendReplyEmail = async ({ to, subject, text }, settings = {}) => {
   if (!mailer.isMailConfigured()) throw new Error('E-Mail-Versand ist nicht konfiguriert (SMTP_HOST / SMTP_USER / SMTP_PASS fehlt).');
+  const demo = repo.inDemo();
+  if (demo && !DEMO_EMAIL) throw new Error('DEMO_EMAIL ist am Server nicht gesetzt.');
   // Antworten des Gastes landen im Postfach des Campingplatzes
   return mailer.sendMail({
-    to,
+    // Demomodus: echter Versand zum Testen, aber nur an die Demo-Adresse und ohne CC
+    to: demo ? DEMO_EMAIL : to,
     subject,
     text,
-    cc: settings.cc,
+    cc: demo ? undefined : settings.cc,
     replyTo: settings.bookingRecipientEmail,
     fromName: settings.senderName,
   });
@@ -516,7 +520,7 @@ const bearerToken = (req) => {
   return header.startsWith('Bearer ') ? header.slice(7) : '';
 };
 
-const requireAuth = asyncRoute(async (req, res, next) => {
+const authenticate = asyncRoute(async (req, res, next) => {
   const token = bearerToken(req);
   if (!token) return res.status(401).json({ error: 'Nicht authentifiziert.' });
   const user = await authService.verifySession(token);
@@ -524,6 +528,20 @@ const requireAuth = asyncRoute(async (req, res, next) => {
   req.user = user;
   next();
 });
+
+// Demomodus für diesen Request festlegen (siehe lib/repo.js). Hat ein anderes Gerät
+// umgeschaltet, zeigt dieser Client noch Daten des alten Modus → Schreiben ablehnen, sonst
+// landen echte Check-ins in den Demo-Daten oder umgekehrt. 412, weil 409 „Trotzdem?“ fragt.
+const DEMO_WRITES = /^\/api\/app\/(guests|requests|bookings)(\/|$)/;
+const demoMode = asyncRoute(async (req, res, next) => {
+  const demo = await repo.isDemoEnabled();
+  if (req.method !== 'GET' && DEMO_WRITES.test(req.path) && (req.get('X-Demo-Mode') === '1') !== demo) {
+    return res.status(412).json({ error: 'Der Demomodus wurde umgeschaltet. Bitte zuerst aktualisieren.' });
+  }
+  repo.runWithDemo(demo, next);
+});
+
+const requireAuth = [authenticate, demoMode];
 
 // Health check (Cloud Run) – vor dem SPA-Fallback registrieren
 app.get('/health', (_req, res) => res.json({ ok: true }));
@@ -608,7 +626,8 @@ const guestFieldsFromBody = (body, { partial = false } = {}) => {
   const out = {};
   const has = (k) => !partial || body[k] !== undefined;
   const str = (k, max = 200) => { if (has(k)) out[k] = String(body[k] ?? '').trim().slice(0, max); };
-  str('name', 120); str('email', 200); str('phone', 60); str('pitchTypes', 300); str('childrenAge', 60);
+  str('name', 120); str('email', 200); if (repo.inDemo() && has('email')) out.email = DEMO_EMAIL;
+  str('phone', 60); str('pitchTypes', 300); str('childrenAge', 60);
   str('notes', 2000); str('paymentMethod', 40);
   if (has('adults')) out.adults = Math.max(0, Math.min(50, Number(body.adults || 0)));
   if (has('children')) out.children = Math.max(0, Math.min(50, Number(body.children || 0)));
@@ -695,7 +714,29 @@ app.get('/api/app/bootstrap', requireAuth, asyncRoute(async (_req, res) => {
     mailConfigured: mailer.isMailConfigured(),
     guestMailDefaults: GUEST_MAIL_DEFAULTS,
     guestMailPlaceholders: GUEST_MAIL_PLACEHOLDERS,
+    demoMode: repo.inDemo(),
+    demoEmail: DEMO_EMAIL,
   });
+}));
+
+// Demomodus ein-/ausschalten. Einschalten baut die Beispieldaten immer neu auf (= Zurücksetzen).
+app.post('/api/app/demo', requireAuth, asyncRoute(async (req, res) => {
+  const { enabled } = req.body || {};
+  if (typeof enabled !== 'boolean') return res.status(400).json({ error: 'Ungültiger Wert.' });
+  if (!enabled) {
+    await repo.setDemo(null);
+    return res.json({ ok: true, demoMode: false });
+  }
+  if (!DEMO_EMAIL) return res.status(400).json({ error: 'Demomodus nicht eingerichtet: DEMO_EMAIL ist am Server nicht gesetzt.' });
+  const [pitchList, blocks] = await Promise.all([loadPitches(), loadBlocks()]);
+  const blocked = new Set(blocks.map((b) => `${b.zone}:${b.number}`));
+  const free = pitchList.filter((p) => (p.baseStatus || 'free') === 'free' && !blocked.has(`${p.zone}:${p.number}`));
+  const today = todayString();
+  await repo.setDemo(buildDemoData({
+    day: (offset) => addDaysToDateString(today, offset),
+    pitches: free.length ? free : pitchList,
+  }));
+  res.json({ ok: true, demoMode: true });
 }));
 
 app.get('/api/app/pitches', requireAuth, asyncRoute(async (req, res) => {

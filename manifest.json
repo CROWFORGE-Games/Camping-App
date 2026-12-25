@@ -6,7 +6,7 @@
   "display": "standalone",
   "background_color": "#f4efe6",
   "theme_color": "#3f5d4f",
-  "orientation": "portrait-primary",
+  "orientation": "any",
   "icons": [
     {
       "src": "./assets/HiasenHofLogo.png",
