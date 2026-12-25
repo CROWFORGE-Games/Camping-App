@@ -8,7 +8,7 @@
     "start": "node server.js",
     "dev": "node server.js",
     "create-admin": "node scripts/create-admin.js",
-    "test": "node --test test/pricing.test.js"
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "dotenv": "^17.3.1",

@@ -19,9 +19,9 @@ const PORT = Number(process.env.PORT || 3002);
 const ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || '').trim();
 
 const mailer = require('./lib/mailer');
-const { GUEST_MAIL_KEYS, GUEST_MAIL_DEFAULTS, GUEST_MAIL_PLACEHOLDERS, guestMailWithDefaults } = require('./lib/guest-mail');
+const { GUEST_MAIL_DEFAULTS, GUEST_MAIL_PLACEHOLDERS } = require('./lib/guest-mail');
+const { resolveSettings, pickSettings } = require('./lib/settings');
 const Pricing = require('./pricing');
-const MAIL_FROM_NAME = String(process.env.MAIL_FROM_NAME || 'Hiasen Hof').trim();
 
 const parseBool = (value, fallback = false) => {
   if (value === undefined || value === null || value === '') return fallback;
@@ -29,30 +29,7 @@ const parseBool = (value, fallback = false) => {
   return ['1', 'true', 'yes', 'on', 'ja'].includes(String(value).trim().toLowerCase());
 };
 
-const DEFAULT_SETTINGS = {
-  bookingRecipientEmail: '',
-  cc: '',
-  bookingPhone: '+43 664 885 305 24',
-  senderName: MAIL_FROM_NAME,
-  receiptHeader: 'Hiasen Hof am Thiersee',
-  receiptFooter: '',
-};
-
-// Nur diese Felder gehen an den Client / dürfen über die App geändert werden.
-const PUBLIC_SETTING_KEYS = ['bookingRecipientEmail', 'cc', 'bookingPhone', 'senderName', 'receiptHeader', 'receiptFooter', ...GUEST_MAIL_KEYS];
-
-const loadSettings = async () => {
-  const stored = await repo.getSettings();
-  const settings = { ...DEFAULT_SETTINGS };
-  for (const key of PUBLIC_SETTING_KEYS) {
-    if (stored[key] !== undefined && stored[key] !== null) settings[key] = String(stored[key]);
-  }
-  // cc: Standard = Buchungs-Empfänger
-  if (stored.cc === undefined && settings.bookingRecipientEmail) settings.cc = settings.bookingRecipientEmail;
-  // Bestätigungsmail an Gäste (versendet die Website): leere Felder = Standardtext
-  Object.assign(settings, guestMailWithDefaults(stored));
-  return settings;
-};
+const loadSettings = async () => resolveSettings(await repo.getSettings());
 
 // ─── Stellplätze ──────────────────────────────────────────────────────────────
 
@@ -712,8 +689,6 @@ app.get('/api/app/bootstrap', requireAuth, asyncRoute(async (_req, res) => {
     today,
     settings,
     mailConfigured: mailer.isMailConfigured(),
-    guestMailDefaults: GUEST_MAIL_DEFAULTS,
-    guestMailPlaceholders: GUEST_MAIL_PLACEHOLDERS,
     demoMode: repo.inDemo(),
     demoEmail: DEMO_EMAIL,
   });
@@ -1046,19 +1021,23 @@ app.delete('/api/app/requests/:id', requireAuth, asyncRoute(async (req, res) => 
 }));
 
 // Einstellungen speichern
+app.get('/api/app/settings', requireAuth, asyncRoute(async (_req, res) => {
+  res.json({
+    settings: await loadSettings(),
+    guestMailDefaults: GUEST_MAIL_DEFAULTS,
+    guestMailPlaceholders: GUEST_MAIL_PLACEHOLDERS,
+  });
+}));
+
 app.patch('/api/app/settings', requireAuth, asyncRoute(async (req, res) => {
-  const body = req.body || {};
-  const updates = {};
-  for (const key of PUBLIC_SETTING_KEYS) {
-    if (body[key] !== undefined) updates[key] = String(body[key]).trim().slice(0, 5000);
-  }
+  const updates = pickSettings(req.body);
   if (Object.keys(updates).length > 0) await repo.updateSettings(updates);
   res.json({ ok: true, settings: await loadSettings() });
 }));
 
 // Statische Dateien + SPA-Fallback (nur GET auf Nicht-API-Pfade)
 // Nur die Frontend-Dateien ausliefern – nie server.js, lib/, node_modules, package.json …
-const PUBLIC_FILES = ['app.js', 'pricing.js', 'price-editor.js', 'styles.css', 'sw.js', 'manifest.json', 'index.html'];
+const PUBLIC_FILES = ['app.js', 'pricing.js', 'price-editor.js', 'settings-editor.js', 'styles.css', 'sw.js', 'manifest.json', 'index.html'];
 PUBLIC_FILES.forEach((file) => {
   app.get(`/${file}`, (_req, res) => {
     if (file === 'sw.js' || file === 'index.html') res.setHeader('Cache-Control', 'no-cache');

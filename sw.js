@@ -7,6 +7,7 @@ const STATIC_ASSETS = [
   '/app.js',
   '/pricing.js',
   '/price-editor.js',
+  '/settings-editor.js',
   '/styles.css',
   '/manifest.json',
   '/assets/HiasenHofLogo.png',

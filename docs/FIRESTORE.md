@@ -28,7 +28,7 @@ Die Datenbank `(default)` im Projekt wird **mit anderen Projekten geteilt**. Des
 | `blocks/{id}` | Manuelle Sperren mit Zeitraum (`zone`, `number`, `status`, `from`, `to`). | manuell |
 | `prices/{key}` | Preise inkl. `sort`, optional `labelEn`. Pflicht-Schlüssel für den Preisrechner: `adult`, `touristTaxAdult`, `child`, `seeNight`, `seeWeek`, `oneNightHighSeason`. App liest sie für den Preisrechner. | Website-Admin |
 | `content/site` | Website-Inhalte, nur Abweichungen von den HTML-Vorlagen: `texts.{key}.{de,en}`, `images.{key}`, `pitchPositions.{zone}.{nr}`. | Website-Admin |
-| `settings/main` | `siteName`, `bookingRecipientEmail`, `bookingPhone`, `senderName`, `cc`, `guestMailSubjectDe/En`, `guestMailTextDe/En` (Bestätigungsmail an Gäste, leer = Standard aus `lib/guest-mail.js`). **Kein Passwort.** | beide |
+| `settings/main` | `siteName`, `bookingRecipientEmail`, `bookingPhone`, `senderName`, `cc`, `receiptHeader`, `receiptFooter`, `guestMailSubjectDe/En`, `guestMailTextDe/En` (Bestätigungsmail an Gäste, leer = Standard aus `lib/guest-mail.js`). Felder und Standardwerte: `lib/settings.js`, Oberfläche: `settings-editor.js` (beide Dateien in beiden Repos gleich halten). Gespeichert werden nur geänderte Felder. **Kein Passwort.** | beide |
 | `settings/demo` | Schalter für den Demomodus der App (`enabled`). | App |
 | `demo_guests/{id}`, `demo_inquiries/{id}` | Testdaten des Demomodus, Aufbau wie `guests`/`inquiries`. Werden beim Ein-/Ausschalten ersetzt bzw. gelöscht; die Website liest sie nicht. Mail-Adresse kommt aus `DEMO_EMAIL` (Pflicht für den Demomodus). | App |
 | `pages/{lang}_{slug}` | Veraltet (ganze Seiten-HTML), wird nicht mehr gelesen. | – |

@@ -183,7 +183,9 @@ const applyDemoMode = (data) => {
   toggle.classList.toggle('is-on', next);
   toggle.setAttribute('aria-checked', String(next));
   document.getElementById('demo-reset-btn').classList.toggle('hidden', !next);
-  document.getElementById('demo-email').textContent = data.demoEmail || '';
+  document.getElementById('demo-email').textContent = data.demoEmail || 'die hinterlegte Testadresse';
+  document.getElementById('set-sub-demo').textContent = next ? 'An – nur Testdaten sichtbar' : 'Aus';
+  document.getElementById('set-sub-demo').classList.toggle('is-on', next);
 };
 
 const setDemoMode = async (enabled, successMsg) => {
@@ -212,8 +214,6 @@ const applyBootstrapData = (data) => {
   state.prices = data.prices || [];
   state.pricesVersion = data.pricesVersion || '';
   state.mailConfigured = Boolean(data.mailConfigured);
-  state.guestMailDefaults = data.guestMailDefaults || {};
-  state.guestMailPlaceholders = data.guestMailPlaceholders || [];
   if (!state.plan.from) state.plan.from = addDays(state.today, -1);
   if (!state.taxMonth) state.taxMonth = addDays(state.today.slice(0, 7) + '-01', -1).slice(0, 7);
 };
@@ -1172,48 +1172,26 @@ const bindModalEvents = () => {
 
 // ─── MODAL: EINSTELLUNGEN ─────────────────────────────────────────────────────
 
-const GUEST_MAIL_INPUTS = {
-  guestMailSubjectDe: 'set-guest-subject-de',
-  guestMailTextDe: 'set-guest-text-de',
-  guestMailSubjectEn: 'set-guest-subject-en',
-  guestMailTextEn: 'set-guest-text-en',
-};
+let settingsEditor = null;
 
-const fillGuestMailInputs = (values = {}) => {
-  Object.entries(GUEST_MAIL_INPUTS).forEach(([key, id]) => {
-    document.getElementById(id).value = values[key] || '';
+const initSettingsEditor = () => {
+  settingsEditor = SettingsEditor.mount(document.getElementById('settings-editor'), {
+    load: () => api('/api/app/settings'),
+    save: (changes) => api('/api/app/settings', { method: 'PATCH', body: JSON.stringify(changes) }),
+    onSettings: (settings) => { state.settings = settings; },
+    changePassword: async (currentPassword, newPassword) => {
+      const data = await api('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) });
+      if (data?.token) setToken(data.token); // alte Sessions sind widerrufen
+    },
   });
-  document.getElementById('guest-mail-placeholders').textContent = (state.guestMailPlaceholders || []).join(', ');
+  settingsEditor.group('Betrieb').prepend(document.getElementById('settings-prices'));
+  settingsEditor.group('System').prepend(document.getElementById('settings-demo'));
 };
 
-const openSettingsModal = async () => {
-  // Sofort mit gecachten Werten öffnen
-  const s = state.settings || {};
-  document.getElementById('set-sender-name').value = s.senderName || '';
-  document.getElementById('set-cc').value           = s.cc || '';
-  document.getElementById('set-receipt-header').value = s.receiptHeader || '';
-  document.getElementById('set-receipt-footer').value = s.receiptFooter || '';
-  fillGuestMailInputs(s);
-  document.getElementById('settings-status').style.display = 'none';
-  document.getElementById('pw-status').style.display = 'none';
-  document.getElementById('pw-form').reset();
-  document.getElementById('pw-current').classList.remove('input-error');
-  const pwErr = document.getElementById('pw-current-error');
-  if (pwErr) pwErr.style.display = 'none';
+const openSettingsModal = () => {
+  settingsEditor.collapse(); // immer mit zugeklappter Übersicht starten
   document.getElementById('settings-overlay').classList.remove('hidden');
-
-  // Aktuelle Einstellungen im Hintergrund nachladen
-  try {
-    const data = await api('/api/app/bootstrap');
-    if (data.settings) {
-      state.settings = data.settings;
-      // Nur aktualisieren wenn Modal noch offen ist
-      if (!document.getElementById('settings-overlay').classList.contains('hidden')) {
-        document.getElementById('set-sender-name').value = data.settings.senderName || '';
-        document.getElementById('set-cc').value           = data.settings.cc || '';
-      }
-    }
-  } catch { /* gecachte Werte bleiben */ }
+  settingsEditor.refresh().catch((err) => showToast(err.message, 'error'));
 };
 
 const closeSettingsModal = () => {
@@ -1221,6 +1199,7 @@ const closeSettingsModal = () => {
 };
 
 const bindSettingsEvents = () => {
+  initSettingsEditor();
   document.getElementById('settings-btn').addEventListener('click', openSettingsModal);
   document.getElementById('settings-close').addEventListener('click', closeSettingsModal);
   document.getElementById('settings-overlay').addEventListener('click', (e) => {
@@ -1238,97 +1217,6 @@ const bindSettingsEvents = () => {
   document.getElementById('demo-reset-btn').addEventListener('click', () => setDemoMode(true, 'Testdaten zurückgesetzt'));
   document.getElementById('demo-banner-off').addEventListener('click', () => setDemoMode(false, 'Demomodus beendet'));
 
-  // Bestätigungsmail: Standardtext einsetzen
-  document.getElementById('guest-mail-reset').addEventListener('click', () => {
-    fillGuestMailInputs(state.guestMailDefaults || {});
-    showToast('Standardtext eingesetzt – zum Übernehmen speichern', 'success');
-  });
-
-  // Einstellungen speichern
-  document.getElementById('settings-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const btn = e.target.querySelector('[type="submit"]');
-    const statusEl = document.getElementById('settings-status');
-    btn.disabled = true;
-    statusEl.style.display = 'none';
-    try {
-      const data = await api('/api/app/settings', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          senderName: document.getElementById('set-sender-name').value.trim(),
-          cc:         document.getElementById('set-cc').value.trim(),
-          receiptHeader: document.getElementById('set-receipt-header').value.trim(),
-          receiptFooter: document.getElementById('set-receipt-footer').value.trim(),
-          ...Object.fromEntries(Object.entries(GUEST_MAIL_INPUTS).map(([key, id]) => [key, document.getElementById(id).value.trim()])),
-        }),
-      });
-      state.settings = data.settings;
-      statusEl.style.display = 'block';
-      statusEl.className = 'form-status success';
-      statusEl.textContent = '✓ Einstellungen gespeichert';
-      showToast('Einstellungen gespeichert', 'success');
-    } catch (err) {
-      statusEl.style.display = 'block';
-      statusEl.className = 'form-status error';
-      statusEl.textContent = err.message;
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  // Passwort ändern
-  document.getElementById('pw-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const btn = e.target.querySelector('[type="submit"]');
-    const statusEl = document.getElementById('pw-status');
-    const newPw = document.getElementById('pw-new').value;
-    const confirmPw = document.getElementById('pw-confirm').value;
-    statusEl.style.display = 'none';
-
-    if (newPw !== confirmPw) {
-      statusEl.style.display = 'block';
-      statusEl.className = 'form-status error';
-      statusEl.textContent = 'Passwörter stimmen nicht überein.';
-      return;
-    }
-
-    const pwCurrentEl = document.getElementById('pw-current');
-    pwCurrentEl.classList.remove('input-error');
-    btn.disabled = true;
-    try {
-      const pwData = await api('/api/auth/change-password', {
-        method: 'POST',
-        body: JSON.stringify({
-          currentPassword: pwCurrentEl.value,
-          newPassword: newPw,
-        }),
-      });
-      if (pwData?.token) setToken(pwData.token); // alte Sessions sind widerrufen
-      e.target.reset();
-      pwCurrentEl.classList.remove('input-error');
-      const pwErrEl = document.getElementById('pw-current-error');
-      if (pwErrEl) pwErrEl.style.display = 'none';
-      statusEl.style.display = 'block';
-      statusEl.className = 'form-status success';
-      statusEl.textContent = '✓ Passwort erfolgreich geändert';
-      showToast('Passwort geändert', 'success');
-    } catch (err) {
-      // Aktuelles-Passwort-Feld immer rot markieren (Validierung vorher fängt andere Fehler ab)
-      pwCurrentEl.classList.add('input-error');
-      pwCurrentEl.focus();
-      // Fehlermeldung direkt unter dem Feld anzeigen
-      const pwCurrentError = document.getElementById('pw-current-error');
-      if (pwCurrentError) {
-        pwCurrentError.textContent = err.message;
-        pwCurrentError.style.display = 'block';
-      }
-      statusEl.style.display = 'block';
-      statusEl.className = 'form-status error';
-      statusEl.textContent = err.message;
-    } finally {
-      btn.disabled = false;
-    }
-  });
 };
 
 // ─── INIT ─────────────────────────────────────────────────────────────────────
