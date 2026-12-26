@@ -14,6 +14,7 @@ const state = {
   demoMode: false,
   today: null,         // Server-seitiges "heute" (Europe/Vienna)
   requestFilter: 'new',
+  openRequests: new Set(), // aufgeklappte Reihen
   guestSearch: '',
   guestView: 'present',
   plan: { from: null, days: 14, zone: 'all', data: null },
@@ -562,10 +563,19 @@ const renderRequestsTab = () => {
     <div class="filter-tabs">
       ${REQUEST_FILTERS.map((x) => `<button class="filter-tab ${x.key === f.key ? 'is-active' : ''}" data-action="request-filter" data-filter="${x.key}">${x.label} (${state.requests.filter(x.test).length})</button>`).join('')}
     </div>
-    ${list.length ? `<div class="stack">${list.map(renderRequestCard).join('')}</div>` : emptyState('Keine Anfragen.')}
+    ${list.length ? `<div class="req-list ${['closed', 'all'].includes(f.key) ? 'with-status' : ''}">
+      <div class="req-head" aria-hidden="true"><span>Name</span><span>Zeitraum</span><span>Platz</span><span>Personen</span><span class="req-created">Eingang</span><span class="req-price">Preis</span><span class="req-status">Status</span></div>
+      ${list.map(renderRequestRow).join('')}
+    </div>` : emptyState('Keine Anfragen.')}
   `;
 };
-on('request-filter', (el) => { state.requestFilter = el.dataset.filter; renderRequestsTab(); });
+on('request-filter', (el) => { state.requestFilter = el.dataset.filter; state.openRequests.clear(); renderRequestsTab(); });
+on('request-toggle', (el) => {
+  const open = el.getAttribute('aria-expanded') !== 'true';
+  el.setAttribute('aria-expanded', String(open));
+  el.nextElementSibling.classList.toggle('hidden', !open);
+  state.openRequests[open ? 'add' : 'delete'](el.dataset.id);
+});
 
 const STATUS_LABEL = { new: 'Neu', confirmed: 'Bestätigt', cancelled: 'Abgesagt', done: 'Erledigt' };
 
@@ -580,16 +590,17 @@ const mailStatusHtml = (mail) => {
 
 const fact = (label, value) => (value ? `<div><dt>${label}</dt><dd>${value}</dd></div>` : '');
 
-const renderRequestCard = (r) => {
+// Eine Reihe je Anfrage; Nachricht, Kontakt und Aktionen klappen darunter auf
+const renderRequestRow = (r) => {
   const isContact = r.type === 'contact';
   const id = escHtml(r.id);
   const created = r.createdAt ? new Date(r.createdAt).toLocaleString('de-AT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
-  const facts = isContact
-    ? fact('Betreff', escHtml(r.subject || 'Allgemeine Anfrage'))
-    : fact('Zeitraum', `${fmtShort(r.arrival)} – ${fmtDate(r.departure)} <small>${nightsLabel(r.nights || 0)}</small>`)
-      + fact('Platz', escHtml(r.preferredPitch ? r.preferredPitch.replace(', Stellplatz ', ' ') : 'kein Wunsch'))
-      + fact('Personen', escHtml(paxLabel(r)) + (r.childrenAge ? ` <small>Alter ${escHtml(r.childrenAge)}</small>` : ''))
-      + fact('Ausstattung', escHtml((r.pitchTypes || []).join(', ')));
+  const facts = (isContact ? '' : fact('Ausstattung', escHtml((r.pitchTypes || []).join(', '))) + fact('Alter der Kinder', escHtml(r.childrenAge || '')))
+    + fact('Herkunft', escHtml([r.city, r.country].filter(Boolean).join(', ')))
+    + fact('Eingegangen', escHtml(r.source === 'app' ? 'in der App angelegt' : created));
+  const mailWarning = mailStatusHtml(r.mail);
+  const open = state.openRequests.has(r.id);
+  const status = `<span class="badge badge-${escHtml(r.status === 'done' ? 'paid' : r.status)}">${escHtml(STATUS_LABEL[r.status] || r.status)}</span>`;
   const reply = (mode, label, style = 'btn-outline') => `<button class="btn ${style} btn-sm" data-action="request-reply" data-id="${id}" data-mode="${mode}">${label}</button>`;
   const actionsHtml = isContact
     ? `${r.status !== 'done' ? `<button class="btn btn-outline btn-sm" data-action="request-done" data-id="${id}">Erledigt</button>` : ''}${reply('reply', 'Antworten', 'btn-primary')}`
@@ -598,38 +609,45 @@ const renderRequestCard = (r) => {
       : r.status === 'confirmed'
         ? `${reply('cancel', 'Stornieren')}${reply('reply', 'Antworten')}${r.arrival <= today() ? `<button class="btn btn-primary btn-sm" data-action="checkin-request" data-id="${id}">Einchecken</button>` : ''}`
         : reply('reply', 'Antworten');
-  const origin = [
-    [r.city, r.country].filter(Boolean).join(', '),
-    r.source === 'app' ? 'in der App angelegt' : created ? `eingegangen ${created}` : '',
-  ].filter(Boolean).join(' · ');
 
   return `
-    <article class="req-card req-card-${escHtml(r.status)}" id="req-${id}">
-      <div class="req-card-top">
-        <div class="req-card-info">
-          <span class="req-name">${escHtml(r.name)}</span>
-          ${origin ? `<span class="req-sub">${escHtml(origin)}</span>` : ''}
+    <article class="req-row req-${escHtml(r.status)}" id="req-${id}">
+      <button class="req-line" data-action="request-toggle" data-id="${id}" aria-expanded="${open}" aria-controls="req-more-${id}">
+        <span class="req-who">
+          <span class="req-name">${escHtml(r.name)}
+            ${isContact ? '<span class="badge badge-new">Kontakt</span>' : ''}
+            ${r.conflicts?.length ? '<span class="badge badge-occupied">Platz belegt</span>' : ''}
+            ${mailWarning ? '<span class="badge badge-unpaid">Mail prüfen</span>' : ''}
+          </span>
+          ${r.message ? `<span class="req-preview">${escHtml(r.message)}</span>` : ''}
+        </span>
+        <span class="req-meta">${isContact
+          ? `<span class="req-subject">${escHtml(r.subject || 'Allgemeine Anfrage')}</span>`
+          : `<span>${fmtShort(r.arrival)} – ${fmtShort(r.departure)}<span class="req-year">${escHtml(String(r.departure || '').slice(0, 4))}</span> <small>${nightsLabel(r.nights || 0)}</small></span>
+          <span>${escHtml(r.preferredPitch ? r.preferredPitch.replace(', Stellplatz ', ' ') : 'kein Wunschplatz')}</span>
+          <span>${escHtml(paxLabel(r))}</span>`}</span>
+        <span class="req-created">${r.createdAt ? fmtShort(r.createdAt.slice(0, 10)) : ''}</span>
+        <span class="req-price">${!isContact && r.calculatedTotal ? eur(r.calculatedTotal) : ''}</span>
+        <span class="req-status">${status}</span>
+      </button>
+      <div class="req-more ${open ? '' : 'hidden'}" id="req-more-${id}">
+        ${r.conflicts?.length ? `<p class="req-conflict"><b>Platz belegt:</b> ${escHtml(r.conflicts.join(', '))}</p>` : ''}
+        ${r.message ? `<p class="req-message">${escHtml(r.message)}</p>` : ''}
+        ${r.notes ? `<p class="req-message"><b>Notiz:</b> ${escHtml(r.notes)}</p>` : ''}
+        ${facts ? `<dl class="facts">${facts}</dl>` : ''}
+        ${mailWarning}
+        <div class="req-foot">
+          ${r.email || r.phone ? `<div class="contact-row">
+            ${r.phone ? `<a href="${telHref(r.phone)}">${ICON.phone}${escHtml(r.phone)}</a>` : ''}
+            ${r.email ? `<a href="mailto:${escHtml(r.email)}">${ICON.mail}<span>${escHtml(r.email)}</span></a>` : ''}
+          </div>` : ''}
+          <div class="req-actions">
+            <button class="btn-icon req-delete" data-action="request-delete" data-id="${id}" title="Anfrage löschen" aria-label="Anfrage löschen">${ICON.trash}</button>
+            ${actionsHtml}
+          </div>
         </div>
-        <div class="req-side">
-          ${isContact ? '<span class="badge badge-new">Kontakt</span>' : ''}
-          <span class="badge badge-${escHtml(r.status === 'done' ? 'paid' : r.status)}">${escHtml(STATUS_LABEL[r.status] || r.status)}</span>
-          ${!isContact && r.calculatedTotal ? `<span class="req-price">${eur(r.calculatedTotal)}</span>` : ''}
-        </div>
+        <div class="req-reply hidden"></div>
       </div>
-      ${r.conflicts?.length ? `<p class="req-conflict"><b>Platz belegt:</b> ${escHtml(r.conflicts.join(', '))}</p>` : ''}
-      <dl class="facts">${facts}</dl>
-      ${r.message ? `<p class="req-message">${escHtml(r.message)}</p>` : ''}
-      ${r.notes ? `<p class="req-message"><b>Notiz:</b> ${escHtml(r.notes)}</p>` : ''}
-      ${r.email || r.phone ? `<div class="contact-row">
-        ${r.phone ? `<a href="${telHref(r.phone)}">${ICON.phone}${escHtml(r.phone)}</a>` : ''}
-        ${r.email ? `<a href="mailto:${escHtml(r.email)}">${ICON.mail}<span>${escHtml(r.email)}</span></a>` : ''}
-      </div>` : ''}
-      ${mailStatusHtml(r.mail)}
-      <div class="req-actions">
-        <button class="btn-icon req-delete" data-action="request-delete" data-id="${id}" title="Anfrage löschen" aria-label="Anfrage löschen">${ICON.trash}</button>
-        ${actionsHtml}
-      </div>
-      <div class="req-reply hidden"></div>
     </article>`;
 };
 
@@ -746,6 +764,8 @@ on('open-request', (el) => {
   const r = state.requests.find((x) => x.id === el.dataset.id);
   if (!r) return;
   state.requestFilter = REQUEST_FILTERS.find((f) => f.key !== 'all' && f.test(r))?.key || 'all';
+  state.openRequests.clear();
+  state.openRequests.add(r.id);
   closeDetail();
   switchTab('requests').then(() => document.getElementById(`req-${r.id}`)?.scrollIntoView({ block: 'center' }));
 });
