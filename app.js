@@ -57,7 +57,7 @@ const withConflictOverride = async (send) => {
   try {
     return await send(false);
   } catch (err) {
-    if (err.status !== 409 || !confirm(`${err.message}\n\nTrotzdem fortfahren?`)) throw err;
+    if (err.status !== 409 || !(await askConfirm('Platz ist schon belegt', err.message, 'Trotzdem fortfahren'))) throw err;
     return send(true);
   }
 };
@@ -82,13 +82,6 @@ const fmtDate = (dateStr) => {
 const fmtShort = (dateStr) => {
   const p = String(dateStr || '').split('-');
   return p.length === 3 ? `${p[2]}.${p[1]}.` : '';
-};
-const parseDeDate = (value) => {
-  const v = String(value || '').trim();
-  let m = v.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
-  if (m) return `${m[3]}-${pad(m[2])}-${pad(m[1])}`;
-  m = v.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  return m ? v : '';
 };
 const eur = (n) => `€ ${Number(n || 0).toFixed(2).replace('.', ',')}`;
 const nightsLabel = (n) => `${n} ${n === 1 ? 'Nacht' : 'Nächte'}`;
@@ -138,6 +131,45 @@ const showToast = (msg, type = 'info') => {
   container.appendChild(toast);
   setTimeout(() => toast.remove(), 3000);
 };
+
+// Rückfrage in der App statt Browser-Dialog. Liefert den Wert der gewählten Antwort, bei Abbruch null.
+let askClose = null;
+const ask = ({ title, text = '', options, cancel = 'Abbrechen' }) => new Promise((resolve) => {
+  askClose?.(null);
+  const overlay = document.getElementById('ask-overlay');
+  const before = document.activeElement;
+  document.getElementById('ask-title').textContent = title;
+  document.getElementById('ask-text').textContent = text;
+  const box = document.getElementById('ask-options');
+  box.innerHTML = '';
+  askClose = (value) => {
+    askClose = null;
+    overlay.classList.add('hidden');
+    before?.focus?.();
+    resolve(value);
+  };
+  [...options, { label: cancel, value: null }].forEach((o) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `btn ${o.style || 'btn-outline'}`;
+    btn.textContent = o.label;
+    btn.addEventListener('click', () => askClose?.(o.value));
+    box.appendChild(btn);
+  });
+  overlay.classList.remove('hidden');
+  box.firstElementChild.focus();
+});
+const askConfirm = async (title, text, label, style = 'btn-primary', cancel) => Boolean(await ask({ title, text, options: [{ label, value: true, style }], cancel }));
+document.getElementById('ask-overlay').addEventListener('click', (e) => { if (e.target.id === 'ask-overlay') askClose?.(null); });
+
+const icon = (path) => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+const ICON = {
+  trash: icon('<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>'),
+  print: icon('<polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>'),
+  phone: icon('<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/>'),
+  mail: icon('<rect x="2" y="4" width="20" height="16" rx="2"/><polyline points="22 6 12 13 2 6"/>'),
+};
+const telHref = (phone) => `tel:${escHtml(String(phone).replace(/\s/g, ''))}`;
 
 const setLoading = (on) => {
   document.getElementById('loading-overlay').classList.toggle('hidden', !on);
@@ -316,9 +348,9 @@ const renderTodayTab = () => {
       <button class="stat-card stat-card-green" data-action="goto-tab" data-tab="requests">
         <span class="stat-value">${newReq.length}</span><span class="stat-label">Anfragen</span>
       </button>
-      <div class="stat-card stat-card-neutral">
+      <button class="stat-card stat-card-neutral" data-action="goto-tab" data-tab="guests">
         <span class="stat-value stat-value-sm">${eur(openAmount)}</span><span class="stat-label">offen</span>
-      </div>
+      </button>
     </div>
 
     ${!state.mailConfigured ? '<p class="config-warning">📧 E-Mail-Versand nicht eingerichtet – Antworten gehen nicht raus.</p>' : ''}
@@ -390,7 +422,7 @@ on('scroll-to', (el) => document.getElementById(el.dataset.target)?.scrollIntoVi
 // ─── TAB: BELEGUNG ────────────────────────────────────────────────────────────
 
 // Mobil 14 Tage à 34 px (scrollbar); auf großen Bildschirmen so viele Tage, wie in die Breite passen
-const PLAN_LABEL = 56; // px, Spalte „Platz“
+const PLAN_LABEL = 56; // px, Spalte „Platz“ (wie .plan-label)
 const planLayout = () => {
   if (!window.matchMedia('(min-width: 768px)').matches) return { days: 14, col: 34 };
   const box = document.getElementById('tab-content');
@@ -398,6 +430,15 @@ const planLayout = () => {
   const width = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - PLAN_LABEL - 20; // 20 = Rahmen + Scrollleiste
   const days = Math.max(14, Math.min(42, Math.floor(width / 40)));
   return { days, col: Math.max(34, Math.floor(width / days)) };
+};
+
+// Plan füllt den restlichen Bildschirm und scrollt in sich, damit die Datumszeile sichtbar bleibt
+const fitPlan = () => {
+  const box = document.querySelector('.plan-scroll');
+  if (!box) return;
+  const below = parseFloat(getComputedStyle(document.getElementById('tab-content')).paddingBottom); // enthält die untere Navigation
+  const top = box.getBoundingClientRect().top + window.scrollY;
+  box.style.maxHeight = `${Math.max(280, Math.floor(window.innerHeight - top - below))}px`;
 };
 
 const renderPlanTab = () => {
@@ -409,12 +450,13 @@ const renderPlanTab = () => {
   const rows = (data?.pitches || []).filter((p) => zone === 'all' || p.zone === zone);
   const t = today();
 
-  const freePerDay = dates.map((d) => rows.filter((r) => !r.entries.some((e) => e.from <= d && d < e.to) && (!r.baseStatus || r.baseStatus === 'free')).length);
+  const freeOn = (list, d) => list.filter((r) => !r.entries.some((e) => e.from <= d && d < e.to) && (!r.baseStatus || r.baseStatus === 'free')).length;
+  const freePerDay = dates.map((d) => freeOn(rows, d));
+  const isWeekend = (d) => [0, 6].includes(new Date(`${d}T00:00:00`).getDay());
 
   const head = dates.map((d) => {
     const day = new Date(`${d}T00:00:00`);
-    const we = day.getDay() === 0 || day.getDay() === 6;
-    return `<div class="plan-day ${d === t ? 'is-today' : ''} ${we ? 'is-weekend' : ''}">
+    return `<div class="plan-day ${d === t ? 'is-today' : ''} ${isWeekend(d) ? 'is-weekend' : ''}">
       <span>${day.toLocaleDateString('de-AT', { weekday: 'short' }).slice(0, 2)}</span><b>${day.getDate()}</b></div>`;
   }).join('');
 
@@ -430,12 +472,19 @@ const renderPlanTab = () => {
 
   const rowHtml = (r) => `
     <div class="plan-row">
-      <div class="plan-label">${escHtml(r.zoneLabel.replace('Seeplatz', 'See').replace('Wiese ', 'W'))} ${r.number}</div>
+      <div class="plan-label" title="${escHtml(r.zoneLabel)} ${r.number}">${r.number}</div>
       <div class="plan-track ${r.baseStatus && r.baseStatus !== 'free' ? 'is-blocked' : ''}" style="width:${days * PLAN_COL}px">
-        ${dates.map((d) => `<button class="plan-cell ${d === t ? 'is-today' : ''}" data-action="plan-cell" data-zone="${escHtml(r.zone)}" data-number="${r.number}" data-date="${d}" aria-label="${escHtml(r.zoneLabel)} ${r.number} am ${fmtDate(d)}"></button>`).join('')}
+        ${dates.map((d) => `<button class="plan-cell ${d === t ? 'is-today' : ''} ${isWeekend(d) ? 'is-weekend' : ''}" data-action="plan-cell" data-zone="${escHtml(r.zone)}" data-number="${r.number}" data-date="${d}" aria-label="${escHtml(r.zoneLabel)} ${r.number} am ${fmtDate(d)}"></button>`).join('')}
         ${r.entries.map(bar).join('')}
       </div>
     </div>`;
+  // Je Zone eine Zwischenzeile, die beim Scrollen stehen bleibt
+  const zoneHtml = ([z, l]) => {
+    const list = rows.filter((r) => r.zone === z);
+    if (!list.length) return '';
+    const free = dates.includes(t) ? `<small>${freeOn(list, t)} von ${list.length} heute frei</small>` : '';
+    return `<div class="plan-row plan-zone-row"><div class="plan-zone-title"><b>${escHtml(l)}</b>${free}</div></div>${list.map(rowHtml).join('')}`;
+  };
 
   panel.innerHTML = `
     <div class="plan-toolbar">
@@ -450,19 +499,20 @@ const renderPlanTab = () => {
       ${zones.map(([z, l]) => `<button class="chip ${zone === z ? 'is-on' : ''}" data-action="plan-zone" data-zone="${escHtml(z)}">${escHtml(l)}</button>`).join('')}
     </div>
     <div class="plan-legend">
-      <span><i class="plan-dot plan-guest"></i>Gast</span><span><i class="plan-dot plan-guest is-unpaid"></i>offen</span>
+      <span><i class="plan-dot plan-guest"></i>Bezahlt</span><span><i class="plan-dot plan-guest is-unpaid"></i>Noch offen</span>
       <span><i class="plan-dot plan-booking"></i>Reserviert</span><span><i class="plan-dot plan-block"></i>Gesperrt</span>
-      <span class="muted">Freies Feld wählen = Gast/Reservierung</span>
+      <span class="muted plan-tip">Freies Feld antippen, um einen Gast einzutragen</span>
     </div>
     ${!data ? '<p class="muted-line">Lade Belegung…</p>' : `
     <div class="plan-scroll" style="--plan-col:${PLAN_COL}px">
       <div class="plan-grid">
         <div class="plan-row plan-head"><div class="plan-label">Platz</div><div class="plan-days" style="width:${days * PLAN_COL}px">${head}</div></div>
         <div class="plan-row plan-free"><div class="plan-label">frei</div><div class="plan-days" style="width:${days * PLAN_COL}px">${freePerDay.map((n) => `<div class="plan-day"><b>${n}</b></div>`).join('')}</div></div>
-        ${rows.map(rowHtml).join('')}
+        ${zones.map(zoneHtml).join('')}
       </div>
     </div>`}
   `;
+  fitPlan();
   panel.querySelector('.plan-date')?.addEventListener('change', (e) => {
     if (!e.target.value) return;
     state.plan.from = e.target.value;
@@ -528,52 +578,55 @@ const mailStatusHtml = (mail) => {
   return problems.length ? `<p class="config-warning">📧 ${escHtml(problems.join(' · '))}</p>` : '';
 };
 
+const fact = (label, value) => (value ? `<div><dt>${label}</dt><dd>${value}</dd></div>` : '');
+
 const renderRequestCard = (r) => {
   const isContact = r.type === 'contact';
+  const id = escHtml(r.id);
   const created = r.createdAt ? new Date(r.createdAt).toLocaleString('de-AT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
-  const head = isContact
-    ? `<span class="req-kind">✉️ Kontakt</span><span class="req-sub">${escHtml(r.subject || 'Allgemeine Anfrage')}</span>`
-    : `<span class="req-sub">${escHtml(r.preferredPitch ? r.preferredPitch.replace(', Stellplatz ', ' ') : 'Kein Wunschplatz')}</span>
-       <span class="req-dates">${fmtDate(r.arrival)} – ${fmtDate(r.departure)} · ${nightsLabel(r.nights || 0)}${paxLabel(r) ? ` · ${escHtml(paxLabel(r))}` : ''}</span>`;
-  const conflict = r.conflicts?.length ? `<p class="req-conflict">⚠️ Platz belegt: ${escHtml(r.conflicts.join(', '))}</p>` : '';
+  const facts = isContact
+    ? fact('Betreff', escHtml(r.subject || 'Allgemeine Anfrage'))
+    : fact('Zeitraum', `${fmtShort(r.arrival)} – ${fmtDate(r.departure)} <small>${nightsLabel(r.nights || 0)}</small>`)
+      + fact('Platz', escHtml(r.preferredPitch ? r.preferredPitch.replace(', Stellplatz ', ' ') : 'kein Wunsch'))
+      + fact('Personen', escHtml(paxLabel(r)) + (r.childrenAge ? ` <small>Alter ${escHtml(r.childrenAge)}</small>` : ''))
+      + fact('Ausstattung', escHtml((r.pitchTypes || []).join(', ')));
+  const reply = (mode, label, style = 'btn-outline') => `<button class="btn ${style} btn-sm" data-action="request-reply" data-id="${id}" data-mode="${mode}">${label}</button>`;
   const actionsHtml = isContact
-    ? `${r.status !== 'done' ? `<button class="btn btn-outline btn-sm" data-action="request-done" data-id="${escHtml(r.id)}">Erledigt</button>` : ''}
-       <button class="btn btn-primary btn-sm" data-action="request-reply" data-id="${escHtml(r.id)}" data-mode="reply">Antworten</button>`
+    ? `${r.status !== 'done' ? `<button class="btn btn-outline btn-sm" data-action="request-done" data-id="${id}">Erledigt</button>` : ''}${reply('reply', 'Antworten', 'btn-primary')}`
     : r.status === 'new'
-      ? `<button class="btn btn-outline btn-sm" data-action="request-reply" data-id="${escHtml(r.id)}" data-mode="cancel">Absagen</button>
-         <button class="btn btn-outline btn-sm" data-action="request-reply" data-id="${escHtml(r.id)}" data-mode="reply">Antworten</button>
-         <button class="btn btn-primary btn-sm" data-action="request-reply" data-id="${escHtml(r.id)}" data-mode="confirm">Bestätigen</button>`
+      ? reply('cancel', 'Absagen') + reply('reply', 'Antworten') + reply('confirm', 'Bestätigen', 'btn-primary')
       : r.status === 'confirmed'
-        ? `<button class="btn btn-outline btn-sm" data-action="request-reply" data-id="${escHtml(r.id)}" data-mode="cancel">Stornieren</button>
-           <button class="btn btn-outline btn-sm" data-action="request-reply" data-id="${escHtml(r.id)}" data-mode="reply">Antworten</button>
-           ${r.arrival <= today() ? `<button class="btn btn-primary btn-sm" data-action="checkin-request" data-id="${escHtml(r.id)}">Einchecken</button>` : ''}`
-        : `<button class="btn btn-outline btn-sm" data-action="request-reply" data-id="${escHtml(r.id)}" data-mode="reply">Antworten</button>`;
+        ? `${reply('cancel', 'Stornieren')}${reply('reply', 'Antworten')}${r.arrival <= today() ? `<button class="btn btn-primary btn-sm" data-action="checkin-request" data-id="${id}">Einchecken</button>` : ''}`
+        : reply('reply', 'Antworten');
+  const origin = [
+    [r.city, r.country].filter(Boolean).join(', '),
+    r.source === 'app' ? 'in der App angelegt' : created ? `eingegangen ${created}` : '',
+  ].filter(Boolean).join(' · ');
 
   return `
-    <article class="req-card req-card-${escHtml(r.status)}" id="req-${escHtml(r.id)}">
+    <article class="req-card req-card-${escHtml(r.status)}" id="req-${id}">
       <div class="req-card-top">
         <div class="req-card-info">
           <span class="req-name">${escHtml(r.name)}</span>
-          ${head}
+          ${origin ? `<span class="req-sub">${escHtml(origin)}</span>` : ''}
         </div>
         <div class="req-side">
+          ${isContact ? '<span class="badge badge-new">Kontakt</span>' : ''}
           <span class="badge badge-${escHtml(r.status === 'done' ? 'paid' : r.status)}">${escHtml(STATUS_LABEL[r.status] || r.status)}</span>
           ${!isContact && r.calculatedTotal ? `<span class="req-price">${eur(r.calculatedTotal)}</span>` : ''}
         </div>
       </div>
-      ${conflict}
-      <div class="req-meta">
-        ${r.email ? `<a href="mailto:${escHtml(r.email)}">${escHtml(r.email)}</a>` : ''}
-        ${r.phone ? `<a href="tel:${escHtml(r.phone.replace(/\s/g, ''))}">${escHtml(r.phone)}</a>` : ''}
-        ${r.pitchTypes?.length ? `<span>${escHtml(r.pitchTypes.join(', '))}</span>` : ''}
-        ${r.city || r.country ? `<span>${escHtml([r.city, r.country].filter(Boolean).join(', '))}</span>` : ''}
-        ${r.source === 'app' ? '<span>in App angelegt</span>' : created ? `<span>eingegangen ${escHtml(created)}</span>` : ''}
-      </div>
+      ${r.conflicts?.length ? `<p class="req-conflict"><b>Platz belegt:</b> ${escHtml(r.conflicts.join(', '))}</p>` : ''}
+      <dl class="facts">${facts}</dl>
       ${r.message ? `<p class="req-message">${escHtml(r.message)}</p>` : ''}
-      ${r.notes ? `<p class="req-message">📝 ${escHtml(r.notes)}</p>` : ''}
+      ${r.notes ? `<p class="req-message"><b>Notiz:</b> ${escHtml(r.notes)}</p>` : ''}
+      ${r.email || r.phone ? `<div class="contact-row">
+        ${r.phone ? `<a href="${telHref(r.phone)}">${ICON.phone}${escHtml(r.phone)}</a>` : ''}
+        ${r.email ? `<a href="mailto:${escHtml(r.email)}">${ICON.mail}<span>${escHtml(r.email)}</span></a>` : ''}
+      </div>` : ''}
       ${mailStatusHtml(r.mail)}
       <div class="req-actions">
-        <button class="btn btn-ghost btn-sm req-delete" data-action="request-delete" data-id="${escHtml(r.id)}">Löschen</button>
+        <button class="btn-icon req-delete" data-action="request-delete" data-id="${id}" title="Anfrage löschen" aria-label="Anfrage löschen">${ICON.trash}</button>
         ${actionsHtml}
       </div>
       <div class="req-reply hidden"></div>
@@ -681,7 +734,7 @@ on('request-done', async (el) => {
 });
 
 on('request-delete', async (el) => {
-  if (!confirm('Anfrage endgültig löschen? Das kann nicht rückgängig gemacht werden.')) return;
+  if (!(await askConfirm('Anfrage löschen?', 'Das kann nicht rückgängig gemacht werden.', 'Endgültig löschen', 'btn-danger'))) return;
   try {
     await api(`/api/app/requests/${el.dataset.id}`, { method: 'DELETE' });
     closeDetail();
@@ -830,39 +883,49 @@ const openGuestDetail = (g) => {
   const manualDiffers = manual && Math.abs(Number(g.price) - calc.total) >= 0.01;
   const balance = guestBalance(g);
   document.getElementById('detail-title').textContent = g.name;
-  const rows = [
-    ['Stellplatz', pitchLabel(g)],
-    ['Zeitraum', `${fmtDate(g.arrival)} – ${fmtDate(g.departure)} (${nightsLabel(calc.nights)})`],
-    ['Personen', `${paxLabel(g)}${g.childrenAge ? ` (Alter ${g.childrenAge})` : ''}`],
-    ['Fahrzeug', g.pitchTypes],
-    ['E-Mail', g.email],
-    ['Telefon', g.phone],
-    ['Adresse', [g.street, [g.zip, g.city].filter(Boolean).join(' '), g.country].filter(Boolean).join(', ')],
-    ['Eingecheckt', g.checkedInAt],
-    ['Ausgecheckt', g.checkedOutAt ? new Date(g.checkedOutAt).toLocaleString('de-AT') : ''],
-    ['Notiz', g.notes],
-  ].filter(([, v]) => v);
+  const kv = (rows) => `<dl class="kv">${rows.filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${escHtml(v)}</dd>`).join('')}</dl>`;
+  const id = escHtml(g.id);
+  const address = [g.street, [g.zip, g.city].filter(Boolean).join(' '), g.country].filter(Boolean).join(', ');
   document.getElementById('detail-body').innerHTML = `
-    <dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${escHtml(v)}</dd>`).join('')}</dl>
-    ${!meldeComplete(g) ? '<p class="config-warning">Gästeblatt unvollständig (Geburtsdatum, Staatsangehörigkeit, Adresse).</p>' : ''}
-    <div class="price-box">
-      ${calc.lines.map((l) => `<div class="price-line"><span>${escHtml(l.label)}</span><span>${eur(l.amount)}</span></div>`).join('')}
-      ${manualDiffers ? `<div class="price-line"><span>Berechnet</span><span>${eur(calc.total)}</span></div>` : ''}
-      <div class="price-line price-total"><span>${manual ? 'Vereinbarter Preis' : 'Gesamt'}</span><span>${eur(guestPrice(g))}</span></div>
-      ${g.paid ? `<div class="price-line"><span>Bezahlt${g.paymentMethod ? ` (${escHtml(g.paymentMethod)})` : ''}</span><span>${eur(g.paidAmount ?? guestPrice(g))}</span></div>` : ''}
-      <div class="price-line"><span>${balance < 0 ? 'Guthaben Gast' : 'Offen'}</span><span>${balance === 0 ? '–' : `<b class="text-red">${eur(Math.abs(balance))}</b>`}</span></div>
-    </div>
-    ${manualDiffers ? `<p class="config-warning">Manueller Preis ${eur(guestPrice(g))} weicht vom berechneten Preis ${eur(calc.total)} ab (z. B. nach Verlängerung). Unter „Bearbeiten“ Preis leeren, um den berechneten zu nehmen.</p>` : ''}
+    <div class="chip-group"><span class="chip">${escHtml(pitchLabel(g))}</span>${paidChip(g)}${checkedOut ? '<span class="chip">abgereist</span>' : ''}${!meldeComplete(g) ? '<span class="chip chip-warn">Gästeblatt unvollständig</span>' : ''}</div>
+    ${g.phone || g.email ? `<div class="contact-row">
+      ${g.phone ? `<a href="${telHref(g.phone)}">${ICON.phone}${escHtml(g.phone)}</a>` : ''}
+      ${g.email ? `<a href="mailto:${escHtml(g.email)}">${ICON.mail}<span>${escHtml(g.email)}</span></a>` : ''}
+    </div>` : ''}
+    <section>
+      <h3 class="form-section">Aufenthalt</h3>
+      ${kv([
+        ['Zeitraum', `${fmtDate(g.arrival)} – ${fmtDate(g.departure)} (${nightsLabel(calc.nights)})`],
+        ['Personen', `${paxLabel(g)}${g.childrenAge ? ` (Alter ${g.childrenAge})` : ''}`],
+        ['Ausstattung', g.pitchTypes],
+        ['Adresse', address],
+        ['Eingecheckt', g.checkedInAt],
+        ['Ausgecheckt', g.checkedOutAt ? new Date(g.checkedOutAt).toLocaleString('de-AT') : ''],
+        ['Notiz', g.notes],
+      ])}
+    </section>
+    <section>
+      <h3 class="form-section">Abrechnung</h3>
+      <div class="price-box">
+        ${calc.lines.map((l) => `<div class="price-line"><span>${escHtml(l.label)}</span><span>${eur(l.amount)}</span></div>`).join('')}
+        ${manualDiffers ? `<div class="price-line"><span>Berechnet</span><span>${eur(calc.total)}</span></div>` : ''}
+        <div class="price-line price-total"><span>${manual ? 'Vereinbarter Preis' : 'Gesamt'}</span><span>${eur(guestPrice(g))}</span></div>
+        ${g.paid ? `<div class="price-line"><span>Bezahlt${g.paymentMethod ? ` (${escHtml(g.paymentMethod)})` : ''}</span><span>${eur(g.paidAmount ?? guestPrice(g))}</span></div>` : ''}
+        <div class="price-line"><span>${balance < 0 ? 'Guthaben Gast' : 'Offen'}</span><span>${balance === 0 ? '–' : `<b class="text-red">${eur(Math.abs(balance))}</b>`}</span></div>
+      </div>
+      ${manualDiffers ? `<p class="config-warning">Der vereinbarte Preis ${eur(guestPrice(g))} weicht vom berechneten Preis ${eur(calc.total)} ab (z. B. nach Verlängerung). Unter „Bearbeiten“ das Feld „Anderer Preis“ leeren, um den berechneten zu nehmen.</p>` : ''}
+    </section>
     <div class="btn-grid">
-      <button class="btn btn-outline" data-action="edit-guest" data-id="${escHtml(g.id)}">Bearbeiten</button>
-      ${balance > 0 ? `<button class="btn btn-outline" data-action="mark-paid" data-id="${escHtml(g.id)}">${g.paid ? `Rest ${eur(balance)} bezahlt` : 'Bezahlt'}</button>` : `<button class="btn btn-outline" data-action="mark-unpaid" data-id="${escHtml(g.id)}">Als offen markieren</button>`}
-      <button class="btn btn-outline" data-action="print-melde" data-id="${escHtml(g.id)}">🖨 Gästeblatt</button>
-      <button class="btn btn-outline" data-action="print-receipt" data-id="${escHtml(g.id)}">🖨 Beleg</button>
-      ${!checkedOut ? `<button class="btn btn-primary btn-span" data-action="checkout" data-id="${escHtml(g.id)}">Auschecken</button>` : ''}
+      <button class="btn btn-outline" data-action="edit-guest" data-id="${id}">Bearbeiten</button>
+      ${balance > 0 ? `<button class="btn btn-outline" data-action="mark-paid" data-id="${id}">${g.paid ? `Rest ${eur(balance)} bezahlt` : 'Bezahlt'}</button>` : `<button class="btn btn-outline" data-action="mark-unpaid" data-id="${id}">Als offen markieren</button>`}
+      <button class="btn btn-outline" data-action="print-melde" data-id="${id}">${ICON.print} Gästeblatt</button>
+      <button class="btn btn-outline" data-action="print-receipt" data-id="${id}">${ICON.print} Beleg</button>
+      ${!checkedOut ? `<button class="btn btn-primary btn-span" data-action="checkout" data-id="${id}">Auschecken</button>` : ''}
     </div>
-    <button class="btn btn-ghost btn-sm req-delete" style="margin-top:0.75rem" data-action="guest-delete" data-id="${escHtml(g.id)}">Gast endgültig löschen (Fehleingabe)</button>
+    <button class="btn btn-ghost btn-sm detail-delete" data-action="guest-delete" data-id="${id}">${ICON.trash} Fehleingabe löschen</button>
   `;
   document.getElementById('detail-overlay').classList.remove('hidden');
+  document.querySelector('#detail-overlay .modal').scrollTop = 0;
 };
 
 on('open-guest', (el) => {
@@ -875,10 +938,14 @@ const patchGuest = async (id, body) => api(`/api/app/guests/${id}`, { method: 'P
 
 on('mark-paid', async (el) => {
   const g = findGuest(el.dataset.id);
-  const method = prompt(`${g.name}: ${eur(guestBalance(g))} bezahlt.\nZahlart (Bar / Karte / Überweisung):`, g.paymentMethod || 'Bar');
+  const method = await ask({
+    title: `${eur(guestBalance(g))} bezahlt?`,
+    text: `${g.name} – wie wurde bezahlt?`,
+    options: ['Bar', 'Karte', 'Überweisung'].map((m) => ({ label: m, value: m, style: 'btn-primary' })),
+  });
   if (method === null) return;
   try {
-    await patchGuest(g.id, { paid: true, paidAmount: guestPrice(g), paymentMethod: method.trim() });
+    await patchGuest(g.id, { paid: true, paidAmount: guestPrice(g), paymentMethod: method });
     closeDetail();
     afterChange('Als bezahlt markiert');
   } catch (err) { showToast(err.message, 'error'); }
@@ -898,9 +965,9 @@ on('checkout', async (el) => {
     projected.calculatedPrice = Pricing.calculate({ ...projected, zone: g.stellplatzZone, prices: state.prices }).total;
   }
   const bal = guestBalance(projected);
-  const early = projected.departure !== g.departure ? `\nFrühere Abreise: berechnet bis ${fmtDate(projected.departure)} (${eur(guestPrice(projected))}).` : '';
-  const warn = bal > 0 ? `\n\nAchtung: ${eur(bal)} noch offen!` : bal < 0 ? `\n\nGuthaben: ${eur(-bal)} an den Gast zurück.` : '';
-  if (!confirm(`${g.name} auschecken?${early}${warn}`)) return;
+  const early = projected.departure !== g.departure ? `Frühere Abreise: berechnet bis ${fmtDate(projected.departure)} (${eur(guestPrice(projected))}).` : '';
+  const warn = bal > 0 ? `Achtung: ${eur(bal)} noch offen!` : bal < 0 ? `Guthaben: ${eur(-bal)} an den Gast zurück.` : '';
+  if (!(await askConfirm(`${g.name} auschecken?`, [early, warn].filter(Boolean).join('\n\n'), bal > 0 ? 'Trotzdem auschecken' : 'Auschecken'))) return;
   try {
     const res = await api(`/api/app/guests/${g.id}/checkout`, { method: 'POST' });
     closeDetail();
@@ -910,7 +977,7 @@ on('checkout', async (el) => {
 
 on('guest-delete', async (el) => {
   const g = findGuest(el.dataset.id);
-  if (!confirm(`${g.name} endgültig löschen?\n\nNur für Fehleingaben – abgereiste Gäste bitte auschecken (bleiben im Gästeverzeichnis).`)) return;
+  if (!(await askConfirm(`${g.name} löschen?`, 'Nur für Fehleingaben: Der Eintrag ist endgültig weg. Abgereiste Gäste bitte auschecken, dann bleiben sie im Gästeverzeichnis.', 'Endgültig löschen', 'btn-danger'))) return;
   try {
     await api(`/api/app/guests/${g.id}`, { method: 'DELETE' });
     closeDetail();
@@ -1008,12 +1075,22 @@ const renderExtras = (extras = {}) => {
     const p = Pricing.normalizePrice(raw);
     return p.when === 'check'
       ? `<label class="qty-row"><span>${escHtml(p.label)}</span><input class="qty-input" type="checkbox" data-key="${escHtml(p.key)}"${extras[p.key] ? ' checked' : ''} /></label>`
-      : `<label class="qty-row">
-      <span>${escHtml(p.label)}</span>
-      <input class="input qty-input" type="number" min="0" max="20" inputmode="numeric" data-key="${escHtml(p.key)}" value="${extras[p.key] || ''}" placeholder="0" />
-    </label>`;
+      : `<div class="qty-row">
+      <label for="mg-x-${escHtml(p.key)}">${escHtml(p.label)}</label>
+      <div class="stepper">
+        <button type="button" class="step-btn" data-action="step" data-step="-1" aria-label="${escHtml(p.label)} weniger">−</button>
+        <input class="input qty-input" type="number" id="mg-x-${escHtml(p.key)}" min="0" max="20" inputmode="numeric" data-key="${escHtml(p.key)}" value="${extras[p.key] || ''}" placeholder="0" />
+        <button type="button" class="step-btn" data-action="step" data-step="1" aria-label="${escHtml(p.label)} mehr">+</button>
+      </div>
+    </div>`;
   }).join('');
 };
+on('step', (el) => {
+  const input = el.parentElement.querySelector('input');
+  const next = Math.max(0, Math.min(Number(input.max) || 99, (Number(input.value) || 0) + Number(el.dataset.step)));
+  input.value = next || (input.placeholder ? '' : 0);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+});
 const selectedExtras = () => {
   const out = {};
   document.querySelectorAll('#mg-pitch-types .qty-input').forEach((el) => {
@@ -1026,11 +1103,41 @@ const extrasOf = (src) => (src.extras && Object.keys(src.extras).length
   ? src.extras
   : Pricing.resolveExtras({ pitchTypes: src.pitchTypes, electricity: src.electricity, prices: state.prices }));
 
-const companionsToText = (list) => (list || []).map((c) => `${c.name}${c.birthDate ? `; ${fmtDate(c.birthDate)}` : ''}`).join('\n');
-const textToCompanions = (text) => String(text || '').split('\n').map((line) => {
-  const [name, birth] = line.split(/[;,]/).map((s) => s.trim());
-  return { name, birthDate: parseDeDate(birth) };
-}).filter((c) => c.name);
+const addCompanionRow = (c = {}) => {
+  const row = document.createElement('div');
+  row.className = 'companion-row';
+  row.innerHTML = `
+    <input class="input companion-name" type="text" placeholder="Name" aria-label="Name" value="${escHtml(c.name || '')}" />
+    <input class="input companion-birth" type="date" aria-label="Geburtsdatum" title="Geburtsdatum" value="${escHtml(c.birthDate || '')}" />
+    <button type="button" class="btn-icon" data-action="companion-remove" aria-label="Person entfernen">✕</button>`;
+  document.getElementById('mg-companions').appendChild(row);
+  return row;
+};
+on('companion-add', () => addCompanionRow().querySelector('input').focus());
+on('companion-remove', (el) => el.closest('.companion-row').remove());
+const selectedCompanions = () => [...document.querySelectorAll('#mg-companions .companion-row')].map((row) => ({
+  name: row.querySelector('.companion-name').value.trim(),
+  birthDate: row.querySelector('.companion-birth').value,
+})).filter((c) => c.name);
+
+// „6020 Innsbruck“ aus der Website-Anfrage auf PLZ und Ort aufteilen
+const splitCity = (zip, city) => {
+  const m = !zip && String(city || '').match(/^\s*(?:[A-Za-z]{1,3}-)?(\d{4,5})\s+(.+)$/);
+  return m ? [m[1], m[2].trim()] : [zip || '', city || ''];
+};
+
+// Felder nur zeigen, wenn sie gebraucht werden: Kinderalter, Reisedokument
+const updateFormVisibility = () => {
+  const f = form();
+  document.getElementById('mg-children-age-group').classList.toggle('hidden', !(Number(f.children.value) > 0));
+  const origin = (f.nationality.value || f.country.value).trim();
+  const hasDoc = [f.docType, f.docNumber, f.docIssueDate, f.docAuthority].some((x) => x.value);
+  document.getElementById('mg-doc-group').classList.toggle('hidden', /^(österreich|austria|at|aut)$/i.test(origin) && !hasDoc);
+};
+
+// Zum Erkennen ungespeicherter Eingaben beim Schließen
+const formSnapshot = () => JSON.stringify([[...new FormData(form()).entries()], selectedExtras(), selectedCompanions()]);
+let formStart = '';
 
 const setPaid = (on) => {
   const t = document.getElementById('mg-paid-toggle');
@@ -1060,6 +1167,9 @@ const updateFormPrice = () => {
     ? `${calc.lines.map((l) => `<div class="price-line"><span>${escHtml(l.label)}</span><span>${eur(l.amount)}</span></div>`).join('')}
        <div class="price-line price-total"><span>Berechnet (${nightsLabel(calc.nights)})</span><span>${eur(calc.total)}</span></div>`
     : '<p class="muted-line">Preis erscheint nach An-/Abreise.</p>';
+  document.getElementById('mg-sum').innerHTML = calc.nights
+    ? `<span>${nightsLabel(calc.nights)}</span><b>${eur(f.price.value === '' ? calc.total : f.price.value)}</b>` : '';
+  updateFormVisibility();
   updateSubmitLabel();
 };
 
@@ -1089,37 +1199,54 @@ const openGuestForm = ({ mode = 'new', guest = null, request = null, zone = '', 
   f.nationality.value = guest?.nationality || '';
   f.country.value = src.country || '';
   f.street.value = src.street || '';
-  f.zip.value = guest?.zip || '';
-  f.city.value = src.city || '';
+  [f.zip.value, f.city.value] = splitCity(guest?.zip, src.city);
   f.docType.value = guest?.docType || '';
   f.docNumber.value = guest?.docNumber || '';
   f.docIssueDate.value = guest?.docIssueDate || '';
   f.docAuthority.value = guest?.docAuthority || '';
-  document.getElementById('mg-companions').value = companionsToText(guest?.companions);
+  document.getElementById('mg-companions').innerHTML = '';
+  (guest?.companions || []).forEach(addCompanionRow);
   document.getElementById('mg-melde').open = mode === 'checkin' || (mode === 'edit' && !meldeComplete(guest));
-  document.getElementById('mg-melde-hint').textContent = guest && meldeComplete(guest) ? '✓' : '';
+  document.getElementById('mg-melde-hint').textContent = guest && meldeComplete(guest) ? '✓ vollständig' : '';
   f.price.value = guest?.price ?? '';
   f.paymentMethod.value = guest?.paymentMethod || '';
   setPaid(Boolean(guest?.paid));
   f.notes.value = src.notes || '';
   updateFormPrice();
+  formStart = formSnapshot();
   document.getElementById('modal-overlay').classList.remove('hidden');
-  f.name.focus();
+  document.getElementById('modal-panel').scrollTop = 0;
+  if (!f.name.value) f.name.focus({ preventScroll: true });
 };
 
 on('new-guest', () => openGuestForm({ mode: 'new' }));
 
 const closeModal = () => document.getElementById('modal-overlay').classList.add('hidden');
 
+const leaveModal = async () => {
+  if (formSnapshot() !== formStart && !(await askConfirm('Eingaben verwerfen?', 'Deine Eingaben sind noch nicht gespeichert.', 'Verwerfen', 'btn-danger', 'Weiter bearbeiten'))) return;
+  closeModal();
+};
+
+const isOpen = (id) => !document.getElementById(id).classList.contains('hidden');
+
 const bindModalEvents = () => {
-  document.getElementById('modal-close').addEventListener('click', closeModal);
-  document.getElementById('modal-cancel').addEventListener('click', closeModal);
-  document.getElementById('modal-overlay').addEventListener('click', (e) => { if (e.target.id === 'modal-overlay') closeModal(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (askClose) askClose(null);
+    else if (isOpen('modal-overlay')) leaveModal();
+    else if (isOpen('detail-overlay')) closeDetail();
+    else if (isOpen('prices-overlay')) actions['prices-close']();
+    else if (isOpen('settings-overlay')) closeSettingsModal();
+  });
+  document.getElementById('modal-close').addEventListener('click', leaveModal);
+  document.getElementById('modal-cancel').addEventListener('click', leaveModal);
+  document.getElementById('modal-overlay').addEventListener('click', (e) => { if (e.target.id === 'modal-overlay') leaveModal(); });
   document.getElementById('detail-close').addEventListener('click', closeDetail);
   document.getElementById('detail-overlay').addEventListener('click', (e) => { if (e.target.id === 'detail-overlay') closeDetail(); });
 
   document.getElementById('mg-zone').addEventListener('change', (e) => { fillNumberSelect(e.target.value); updateFormPrice(); });
-  ['mg-arrival', 'mg-departure', 'mg-adults', 'mg-children', 'mg-children-age'].forEach((id) => {
+  ['mg-arrival', 'mg-departure', 'mg-adults', 'mg-children', 'mg-children-age', 'mg-price'].forEach((id) => {
     document.getElementById(id).addEventListener('input', updateFormPrice);
   });
   document.getElementById('mg-arrival').addEventListener('change', (e) => {
@@ -1127,6 +1254,7 @@ const bindModalEvents = () => {
     if (e.target.value && (!dep.value || dep.value <= e.target.value)) dep.value = addDays(e.target.value, 1);
     updateFormPrice();
   });
+  ['mg-nationality', 'mg-country'].forEach((id) => document.getElementById(id).addEventListener('input', updateFormVisibility));
   document.getElementById('mg-pitch-types').addEventListener('input', updateFormPrice);
   document.getElementById('mg-pitch-types').addEventListener('change', updateFormPrice);
   document.getElementById('mg-paid-toggle').addEventListener('click', () => setPaid(document.getElementById('mg-paid-input').value !== 'true'));
@@ -1144,7 +1272,8 @@ const bindModalEvents = () => {
     payload.electricity = false; // Strom steckt jetzt in extras (Häkchen-Position)
     payload.pitchTypes = Pricing.describeExtras(payload.extras, state.prices);
     payload.paid = payload.paid === 'true';
-    payload.companions = textToCompanions(document.getElementById('mg-companions').value);
+    if (!payload.children) payload.childrenAge = '';
+    payload.companions = selectedCompanions();
     if (payload.price === '') payload.price = null;
 
     const guestId = document.getElementById('modal-guest-id').value;
@@ -1206,9 +1335,10 @@ const bindSettingsEvents = () => {
     if (e.target === document.getElementById('settings-overlay')) closeSettingsModal();
   });
 
-  document.getElementById('settings-logout-btn').addEventListener('click', () => {
+  document.getElementById('settings-logout-btn').addEventListener('click', async () => {
+    if (!(await askConfirm('Abmelden?', '', 'Abmelden'))) return;
     closeSettingsModal();
-    if (confirm('Wirklich abmelden?')) logout();
+    logout();
   });
 
   // Demomodus
@@ -1364,8 +1494,8 @@ const openPriceEditor = async () => {
   document.getElementById('prices-overlay').classList.remove('hidden');
 };
 on('prices-open', openPriceEditor);
-on('prices-close', () => {
-  if (priceEditor?.isDirty() && !confirm('Änderungen verwerfen?')) return;
+on('prices-close', async () => {
+  if (priceEditor?.isDirty() && !(await askConfirm('Änderungen verwerfen?', 'Die neuen Preise sind noch nicht gespeichert.', 'Verwerfen', 'btn-danger', 'Weiter bearbeiten'))) return;
   closePriceEditor();
 });
 

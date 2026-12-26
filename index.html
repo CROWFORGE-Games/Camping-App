@@ -127,174 +127,198 @@
 
 <!-- ═══════════════════════════════════════════════ MODAL: GAST ══ -->
 <div id="modal-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-  <div class="modal" id="modal-panel">
+  <div class="modal modal-form" id="modal-panel">
     <div class="modal-handle"></div>
     <div class="modal-header">
       <h2 class="modal-title" id="modal-title">Gast anlegen</h2>
-      <button class="btn-icon" id="modal-close" aria-label="Schließen">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-        </svg>
-      </button>
+      <button class="btn-icon" id="modal-close" aria-label="Schließen"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
     </div>
 
     <form id="modal-guest-form" autocomplete="off">
       <input type="hidden" id="modal-booking-id" name="bookingId" value="" />
       <input type="hidden" id="modal-guest-id" value="" />
 
-      <p class="form-section">Aufenthalt</p>
-      <div class="form-group">
-        <label for="mg-name">Name *</label>
-        <input class="input" type="text" id="mg-name" name="name" required placeholder="Familie Mustermann" />
-      </div>
-      <div class="form-row">
-        <div class="form-group">
-          <label for="mg-zone">Zone *</label>
-          <select class="select" id="mg-zone" name="stellplatz" required></select>
-        </div>
-        <div class="form-group">
-          <label for="mg-number">Platz-Nr. *</label>
-          <select class="select" id="mg-number" name="stellplatznummer" required></select>
-        </div>
-      </div>
-      <div class="form-row">
-        <div class="form-group">
-          <label for="mg-arrival">Anreise *</label>
-          <input class="input" type="date" id="mg-arrival" name="arrival" required />
-        </div>
-        <div class="form-group">
-          <label for="mg-departure">Abreise *</label>
-          <input class="input" type="date" id="mg-departure" name="departure" required />
-        </div>
-      </div>
-      <div class="form-row">
-        <div class="form-group">
-          <label for="mg-adults">Erwachsene</label>
-          <input class="input" type="number" id="mg-adults" name="adults" min="0" value="1" />
-        </div>
-        <div class="form-group">
-          <label for="mg-children">Kinder</label>
-          <input class="input" type="number" id="mg-children" name="children" min="0" value="0" />
-        </div>
-        <div class="form-group">
-          <label for="mg-children-age">Alter Kinder</label>
-          <input class="input" type="text" id="mg-children-age" name="childrenAge" placeholder="z.B. 4, 9" />
-        </div>
-      </div>
-      <div class="form-group">
-        <label>Fahrzeuge, Zelte, Hunde (Anzahl)</label>
-        <div class="qty-grid" id="mg-pitch-types"></div>
+      <div class="form-cols">
+      <div class="form-col">
+        <section class="form-card">
+          <h3 class="form-section">Aufenthalt</h3>
+            <div class="form-group">
+              <label for="mg-name">Name *</label>
+              <input class="input" type="text" id="mg-name" name="name" required placeholder="z. B. Familie Mustermann" />
+            </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="mg-arrival">Anreise *</label>
+              <input class="input" type="date" id="mg-arrival" name="arrival" required />
+            </div>
+            <div class="form-group">
+              <label for="mg-departure">Abreise *</label>
+              <input class="input" type="date" id="mg-departure" name="departure" required />
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="mg-zone">Zone *</label>
+              <select class="select" id="mg-zone" name="stellplatz" required></select>
+            </div>
+            <div class="form-group">
+              <label for="mg-number">Platz-Nr. *</label>
+              <select class="select" id="mg-number" name="stellplatznummer" required></select>
+            </div>
+          </div>
+        </section>
+
+        <section class="form-card">
+          <h3 class="form-section">Personen &amp; Ausstattung</h3>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="mg-adults">Erwachsene</label>
+              <div class="stepper">
+                <button type="button" class="step-btn" data-action="step" data-step="-1" aria-label="Erwachsene weniger">−</button>
+                <input class="input" type="number" id="mg-adults" name="adults" min="0" max="50" value="1" inputmode="numeric" />
+                <button type="button" class="step-btn" data-action="step" data-step="1" aria-label="Erwachsene mehr">+</button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="mg-children">Kinder</label>
+              <div class="stepper">
+                <button type="button" class="step-btn" data-action="step" data-step="-1" aria-label="Kinder weniger">−</button>
+                <input class="input" type="number" id="mg-children" name="children" min="0" max="50" value="0" inputmode="numeric" />
+                <button type="button" class="step-btn" data-action="step" data-step="1" aria-label="Kinder mehr">+</button>
+              </div>
+            </div>
+          </div>
+            <div class="form-group hidden" id="mg-children-age-group">
+              <label for="mg-children-age">Alter der Kinder</label>
+              <input class="input" type="text" id="mg-children-age" name="childrenAge" placeholder="z. B. 4, 9" />
+            </div>
+          <div class="qty-grid" id="mg-pitch-types" role="group" aria-label="Fahrzeuge, Zelte, Hunde"></div>
+        </section>
+
+        <section class="form-card">
+          <h3 class="form-section">Kontakt</h3>
+          <div class="form-row form-row-stack">
+            <div class="form-group">
+              <label for="mg-phone">Telefon</label>
+              <input class="input" type="tel" id="mg-phone" name="phone" placeholder="+43 …" />
+            </div>
+            <div class="form-group">
+              <label for="mg-email">E-Mail</label>
+              <input class="input" type="email" id="mg-email" name="email" placeholder="gast@mail.at" />
+            </div>
+          </div>
+        </section>
       </div>
 
-      <p class="form-section">Kontakt</p>
-      <div class="form-row">
-        <div class="form-group">
-          <label for="mg-email">E-Mail</label>
-          <input class="input" type="email" id="mg-email" name="email" placeholder="gast@mail.at" />
-        </div>
-        <div class="form-group">
-          <label for="mg-phone">Telefon</label>
-          <input class="input" type="tel" id="mg-phone" name="phone" placeholder="+43 …" />
-        </div>
+      <div class="form-col">
+        <details class="form-card form-details" id="mg-melde">
+          <summary><span class="form-section">Gästeblatt (Meldedaten)</span><span class="form-details-hint" id="mg-melde-hint"></span></summary>
+          <div class="form-details-body">
+          <div class="form-row">
+            <div class="form-group">
+              <label for="mg-birth">Geburtsdatum</label>
+              <input class="input" type="date" id="mg-birth" name="birthDate" />
+            </div>
+            <div class="form-group">
+              <label for="mg-gender">Geschlecht</label>
+              <select class="select" id="mg-gender" name="gender">
+                <option value="">–</option><option value="m">männlich</option><option value="w">weiblich</option><option value="d">divers</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="mg-nationality">Staatsangehörigkeit</label>
+              <input class="input" type="text" id="mg-nationality" name="nationality" placeholder="Land" list="country-list" />
+            </div>
+            <div class="form-group">
+              <label for="mg-country">Herkunftsland</label>
+              <input class="input" type="text" id="mg-country" name="country" placeholder="Land" list="country-list" />
+            </div>
+          </div>
+            <div class="form-group">
+              <label for="mg-street">Straße, Nr.</label>
+              <input class="input" type="text" id="mg-street" name="street" />
+            </div>
+          <div class="form-row form-row-zip">
+            <div class="form-group">
+              <label for="mg-zip">PLZ</label>
+              <input class="input" type="text" id="mg-zip" name="zip" />
+            </div>
+            <div class="form-group">
+              <label for="mg-city">Ort</label>
+              <input class="input" type="text" id="mg-city" name="city" />
+            </div>
+          </div>
+          <div class="form-sub" id="mg-doc-group">
+            <p class="form-sub-title">Reisedokument <small>nur bei Gästen aus dem Ausland</small></p>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="mg-doc-type">Art</label>
+              <select class="select" id="mg-doc-type" name="docType">
+                <option value="">–</option><option>Reisepass</option><option>Personalausweis</option><option>Führerschein</option><option>Sonstiges</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="mg-doc-number">Nummer</label>
+              <input class="input" type="text" id="mg-doc-number" name="docNumber" />
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="mg-doc-date">Ausgestellt am</label>
+              <input class="input" type="date" id="mg-doc-date" name="docIssueDate" />
+            </div>
+            <div class="form-group">
+              <label for="mg-doc-authority">Behörde</label>
+              <input class="input" type="text" id="mg-doc-authority" name="docAuthority" />
+            </div>
+          </div>
+          </div>
+          <div class="form-sub">
+            <p class="form-sub-title">Mitreisende</p>
+            <div class="companions" id="mg-companions"></div>
+            <button type="button" class="btn btn-outline btn-sm companion-add" data-action="companion-add">+ Person</button>
+          </div>
+          </div>
+        </details>
+
+        <section class="form-card">
+          <h3 class="form-section">Bezahlung</h3>
+          <div id="mg-price-calc" class="price-box"></div>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="mg-price">Anderer Preis €</label>
+              <input class="input" type="number" id="mg-price" name="price" step="0.01" min="0" inputmode="decimal" placeholder="wie berechnet" />
+            </div>
+            <div class="form-group">
+              <label for="mg-payment-method">Zahlart</label>
+              <select class="select" id="mg-payment-method" name="paymentMethod">
+                <option value="">–</option><option>Bar</option><option>Karte</option><option>Überweisung</option>
+              </select>
+            </div>
+          </div>
+          <div class="toggle-row toggle-box">
+            <span id="mg-paid-label">Bezahlt</span>
+            <button type="button" class="toggle" id="mg-paid-toggle" aria-pressed="false" aria-labelledby="mg-paid-label"></button>
+            <input type="hidden" id="mg-paid-input" name="paid" value="false" />
+          </div>
+        </section>
+
+        <section class="form-card">
+          <h3 class="form-section"><label for="mg-notes">Bemerkungen (intern)</label></h3>
+          <textarea class="textarea" id="mg-notes" name="notes" rows="2" placeholder="Nur für euch sichtbar"></textarea>
+        </section>
+      </div>
       </div>
 
-      <details class="form-details" id="mg-melde">
-        <summary>Gästeblatt (Meldedaten) <span class="form-details-hint" id="mg-melde-hint"></span></summary>
-        <div class="form-row">
-          <div class="form-group">
-            <label for="mg-birth">Geburtsdatum</label>
-            <input class="input" type="date" id="mg-birth" name="birthDate" />
-          </div>
-          <div class="form-group">
-            <label for="mg-gender">Geschlecht</label>
-            <select class="select" id="mg-gender" name="gender">
-              <option value="">–</option><option value="m">männlich</option><option value="w">weiblich</option><option value="d">divers</option>
-            </select>
-          </div>
+      <div class="modal-actions">
+        <p id="modal-status" class="form-status" style="display:none"></p>
+        <p class="modal-sum" id="mg-sum" aria-live="polite"></p>
+        <div class="btn-row">
+          <button type="button" class="btn btn-outline" id="modal-cancel">Abbrechen</button>
+          <button type="submit" class="btn btn-primary" id="modal-submit">Einchecken</button>
         </div>
-        <div class="form-row">
-          <div class="form-group">
-            <label for="mg-nationality">Staatsangehörigkeit</label>
-            <input class="input" type="text" id="mg-nationality" name="nationality" placeholder="Österreich" list="country-list" />
-          </div>
-          <div class="form-group">
-            <label for="mg-country">Herkunftsland</label>
-            <input class="input" type="text" id="mg-country" name="country" placeholder="Österreich" list="country-list" />
-          </div>
-        </div>
-        <div class="form-group">
-          <label for="mg-street">Straße, Nr.</label>
-          <input class="input" type="text" id="mg-street" name="street" />
-        </div>
-        <div class="form-row">
-          <div class="form-group" style="max-width:7rem">
-            <label for="mg-zip">PLZ</label>
-            <input class="input" type="text" id="mg-zip" name="zip" />
-          </div>
-          <div class="form-group">
-            <label for="mg-city">Ort</label>
-            <input class="input" type="text" id="mg-city" name="city" />
-          </div>
-        </div>
-        <p class="form-hint">Reisedokument – nur bei Gästen, die nicht aus Österreich sind:</p>
-        <div class="form-row">
-          <div class="form-group">
-            <label for="mg-doc-type">Art</label>
-            <select class="select" id="mg-doc-type" name="docType">
-              <option value="">–</option><option>Reisepass</option><option>Personalausweis</option><option>Führerschein</option><option>Sonstiges</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label for="mg-doc-number">Nummer</label>
-            <input class="input" type="text" id="mg-doc-number" name="docNumber" />
-          </div>
-        </div>
-        <div class="form-row">
-          <div class="form-group">
-            <label for="mg-doc-date">Ausgestellt am</label>
-            <input class="input" type="date" id="mg-doc-date" name="docIssueDate" />
-          </div>
-          <div class="form-group">
-            <label for="mg-doc-authority">Behörde</label>
-            <input class="input" type="text" id="mg-doc-authority" name="docAuthority" />
-          </div>
-        </div>
-        <div class="form-group">
-          <label for="mg-companions">Mitreisende (je Zeile: Name; Geburtsdatum)</label>
-          <textarea class="textarea" id="mg-companions" rows="3" placeholder="Anna Mustermann; 12.03.1985&#10;Tim Mustermann; 01.07.2016"></textarea>
-        </div>
-      </details>
-
-      <p class="form-section">Bezahlung</p>
-      <div id="mg-price-calc" class="price-box"></div>
-      <div class="form-row">
-        <div class="form-group">
-          <label for="mg-price">Preis € (leer = berechnet)</label>
-          <input class="input" type="number" step="0.01" min="0" id="mg-price" name="price" inputmode="decimal" />
-        </div>
-        <div class="form-group">
-          <label for="mg-payment-method">Zahlart</label>
-          <select class="select" id="mg-payment-method" name="paymentMethod">
-            <option value="">–</option><option>Bar</option><option>Karte</option><option>Überweisung</option>
-          </select>
-        </div>
-      </div>
-      <div class="toggle-row">
-        <span>Bezahlt</span>
-        <button type="button" class="toggle" id="mg-paid-toggle" aria-pressed="false"></button>
-        <input type="hidden" id="mg-paid-input" name="paid" value="false" />
-      </div>
-
-      <div class="form-group" style="margin-top:0.75rem">
-        <label for="mg-notes">Bemerkungen (intern)</label>
-        <textarea class="textarea" id="mg-notes" name="notes" rows="2" placeholder="Interne Notizen…"></textarea>
-      </div>
-
-      <p id="modal-status" class="form-status" style="display:none; margin-top:0.5rem"></p>
-
-      <div class="btn-row modal-actions">
-        <button type="button" class="btn btn-outline" id="modal-cancel">Abbrechen</button>
-        <button type="submit" class="btn btn-primary" style="flex:1" id="modal-submit">Einchecken</button>
       </div>
     </form>
   </div>
@@ -370,6 +394,15 @@
 
     <!-- Version -->
     <p style="text-align:center;font-size:0.72rem;color:var(--text-muted)">V0.1.0</p>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════ MODAL: RÜCKFRAGE ══ -->
+<div id="ask-overlay" class="modal-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="ask-title" aria-describedby="ask-text">
+  <div class="modal modal-ask">
+    <h2 class="modal-title" id="ask-title"></h2>
+    <p id="ask-text"></p>
+    <div class="ask-options" id="ask-options"></div>
   </div>
 </div>
 
